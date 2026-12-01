@@ -205,12 +205,16 @@ defmodule Caracola.StirShaken do
         {:error, :no_identity}
 
       values ->
-        Enum.reduce_while(values, {:error, :invalid_identity_header}, fn value, _error ->
-          case verify_identity(service, req, value) do
-            {:ok, verified} -> {:halt, {:ok, verified}}
-            {:error, reason} -> {:cont, {:error, reason}}
-          end
+        Enum.reduce_while(values, {:error, :invalid_identity_header}, fn value, error ->
+          verify_header(service, req, value, error)
         end)
+    end
+  end
+
+  defp verify_header(service, req, value, _error) do
+    case verify_identity(service, req, value) do
+      {:ok, verified} -> {:halt, {:ok, verified}}
+      {:error, reason} -> {:cont, {:error, reason}}
     end
   end
 

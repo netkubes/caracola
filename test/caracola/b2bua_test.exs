@@ -148,6 +148,13 @@ defmodule Caracola.B2BUATest do
     try do
       assert :ok = UAC.cancel(handle)
 
+      # The bridge is suspended, so the CANCEL has to be queued before the
+      # 200. Otherwise the 200 is processed first and the leg is already gone.
+      eventually(fn ->
+        {:messages, messages} = Process.info(pid, :messages)
+        Enum.any?(messages, &match?({:leg, _, :cancel}, &1))
+      end)
+
       assert :ok = Caracola.reply(req, {:ok, [body: offer()]})
 
       eventually(fn ->

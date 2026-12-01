@@ -147,29 +147,31 @@ defmodule Caracola.Registrar do
     config = config(service)
 
     if to.scheme in [:sip, :sips] do
-      with_aor(service, aor(to), fn ->
-        {outbound, req} = outbound(req)
-        gruu = Gruu.enabled?(Caracola.Call.config(service)) and "gruu" in req.supported
-        process(req, Keyword.merge(config, outbound: outbound, gruu: gruu))
-        regs = get_info(service, aor(to))
-
-        # The registrations use outbound (RFC 5626 §6)
-        require =
-          if outbound == true and Enum.any?(regs, &match?({:ob, _, _}, &1.index)),
-            do: [require: "outbound"],
-            else: []
-
-        service_route = for route <- config[:service_route], do: {:add, "service-route", route}
-
-        {:ok,
-         [:date, :allow, :supported, contact: Enum.map(regs, & &1.contact)] ++
-           require ++ service_route}
-      end)
+      with_aor(service, aor(to), fn -> registered(service, req, config) end)
     else
       :unsupported_uri_scheme
     end
   catch
     {:reply, reply} -> reply
+  end
+
+  defp registered(service, req, config) do
+    {outbound, req} = outbound(req)
+    gruu = Gruu.enabled?(Caracola.Call.config(service)) and "gruu" in req.supported
+    process(req, Keyword.merge(config, outbound: outbound, gruu: gruu))
+    regs = get_info(service, aor(req.to))
+
+    # The registrations use outbound (RFC 5626 §6)
+    require =
+      if outbound == true and Enum.any?(regs, &match?({:ob, _, _}, &1.index)),
+        do: [require: "outbound"],
+        else: []
+
+    service_route = for route <- config[:service_route], do: {:add, "service-route", route}
+
+    {:ok,
+     [:date, :allow, :supported, contact: Enum.map(regs, & &1.contact)] ++
+       require ++ service_route}
   end
 
   # One registration of an AOR at a time. Two Call-IDs would otherwise

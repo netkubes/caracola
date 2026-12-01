@@ -94,17 +94,21 @@ defmodule Caracola.Call.Auth do
 
     case :ets.lookup(@nonces, key) do
       [{^key, ip, expires, seen}] when expires >= now and (method == :ack or ip == remote) ->
-        case accept_nonce(seen, params, method) do
-          {:ok, seen} ->
-            result = digest_result(params, method, pass, call)
-            if result == true, do: :ets.insert(@nonces, {key, ip, expires, seen})
-            result
-
-          :replay ->
-            :invalid
-        end
+        apply_nonce(key, ip, expires, seen, params, method, pass, call)
 
       _ ->
+        :invalid
+    end
+  end
+
+  defp apply_nonce(key, ip, expires, seen, params, method, pass, call) do
+    case accept_nonce(seen, params, method) do
+      {:ok, seen} ->
+        result = digest_result(params, method, pass, call)
+        if result == true, do: :ets.insert(@nonces, {key, ip, expires, seen})
+        result
+
+      :replay ->
         :invalid
     end
   end
@@ -126,22 +130,23 @@ defmodule Caracola.Call.Auth do
     do: Digest.verify(params, method, pass, algorithms(call))
 
   defp accept_nonce(seen, params, method) do
-    if qop?(params) do
-      case nc_value(Map.get(params, :nc)) do
-        nc when is_integer(nc) and nc > seen.nc ->
-          {:ok, %{seen | nc: nc, methods: MapSet.put(seen.methods, method)}}
+    if qop?(params),
+      do: accept_qop(seen, nc_value(Map.get(params, :nc)), method),
+      else: accept_method(seen, method)
+  end
 
-        nc when is_integer(nc) and nc == seen.nc and method == :ack and not seen.ack ->
-          {:ok, %{seen | ack: true}}
+  defp accept_qop(seen, nc, method) when is_integer(nc) and nc > seen.nc,
+    do: {:ok, %{seen | nc: nc, methods: MapSet.put(seen.methods, method)}}
 
-        _ ->
-          :replay
-      end
-    else
-      if MapSet.member?(seen.methods, method),
-        do: :replay,
-        else: {:ok, %{seen | methods: MapSet.put(seen.methods, method)}}
-    end
+  defp accept_qop(seen, nc, :ack) when is_integer(nc) and nc == seen.nc and not seen.ack,
+    do: {:ok, %{seen | ack: true}}
+
+  defp accept_qop(_seen, _nc, _method), do: :replay
+
+  defp accept_method(seen, method) do
+    if MapSet.member?(seen.methods, method),
+      do: :replay,
+      else: {:ok, %{seen | methods: MapSet.put(seen.methods, method)}}
   end
 
   defp qop?(%{qop: qop}) when is_list(qop), do: :auth in qop or :auth_int in qop

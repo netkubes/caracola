@@ -69,53 +69,7 @@ defmodule Caracola.Test.Callbacks do
         maybe_async(req, call, {:ok, [:allow]})
       end
 
-      defcb sip_invite(req, call) do
-        case op(req) do
-          "busy" ->
-            maybe_async(req, call, :busy)
-
-          "ok" ->
-            maybe_async(req, call, {:ok, reply_opts(req, nil)})
-
-          "answer" ->
-            maybe_async(req, call, {:ok, reply_opts(req, answer(call))})
-
-          "increment" ->
-            maybe_async(req, call, {:ok, reply_opts(req, increment(req, call))})
-
-          "decline" ->
-            maybe_async(req, call, :decline)
-
-          "notfound" ->
-            maybe_async(req, call, :not_found)
-
-          "redirect" ->
-            maybe_async(req, call, {:redirect_temporary, header(req, "x-redirect")})
-
-          "prov-busy" ->
-            provisional(req, call, :ringing, :session_progress, :busy)
-
-          "rel-prov-busy" ->
-            provisional(req, call, :rel_ringing, :rel_session_progress, :busy)
-
-          "pending" ->
-            pending(req, call)
-
-          "rel-ringing" ->
-            maybe_async(req, call, :rel_ringing)
-
-          "rel-prov-answer" <> _ = op ->
-            rel_answer(op, req, call)
-
-          # The test answers (used to cross a CANCEL with the 200)
-          "hold" ->
-            notify(call, {:hold, req})
-            :noreply
-
-          _ ->
-            :cont
-        end
-      end
+      defcb sip_invite(req, call), do: invite(req, call)
 
       defcb sip_update(req, call) do
         case op(req) do
@@ -196,6 +150,50 @@ defmodule Caracola.Test.Callbacks do
       end
     end
   end
+
+  def invite(req, call) do
+    case op(req) do
+      "prov-busy" ->
+        provisional(req, call, :ringing, :session_progress, :busy)
+
+      "rel-prov-busy" ->
+        provisional(req, call, :rel_ringing, :rel_session_progress, :busy)
+
+      "pending" ->
+        pending(req, call)
+
+      "rel-ringing" ->
+        maybe_async(req, call, :rel_ringing)
+
+      "rel-prov-answer" <> _ = operation ->
+        rel_answer(operation, req, call)
+
+      # The test answers (used to cross a CANCEL with the 200)
+      "hold" ->
+        notify(call, {:hold, req})
+        :noreply
+
+      operation ->
+        invite_reply(operation, req, call)
+    end
+  end
+
+  defp invite_reply("busy", req, call), do: maybe_async(req, call, :busy)
+  defp invite_reply("ok", req, call), do: maybe_async(req, call, {:ok, reply_opts(req, nil)})
+
+  defp invite_reply("answer", req, call),
+    do: maybe_async(req, call, {:ok, reply_opts(req, answer(call))})
+
+  defp invite_reply("increment", req, call),
+    do: maybe_async(req, call, {:ok, reply_opts(req, increment(req, call))})
+
+  defp invite_reply("decline", req, call), do: maybe_async(req, call, :decline)
+  defp invite_reply("notfound", req, call), do: maybe_async(req, call, :not_found)
+
+  defp invite_reply("redirect", req, call),
+    do: maybe_async(req, call, {:redirect_temporary, header(req, "x-redirect")})
+
+  defp invite_reply(_operation, _req, _call), do: :cont
 
   def op(req), do: header(req, "x-op") || req.ruri.user
 

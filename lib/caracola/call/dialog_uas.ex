@@ -337,25 +337,29 @@ defmodule Caracola.Call.DialogUAS do
         {nil, nil}
 
       {nil, %SDP{} = sdp} ->
-        # With an offer in the INVITE, the exchange was completed in a
-        # provisional response: this is a new answer to the same offer.
-        # Without one, SDP that repeats the session already negotiated
-        # (for example the 200 after a PRACK) is not a new offer.
-        case SDP.from_message(req) do
-          nil ->
-            if repeated_session?(sdp, invite),
-              do: {nil, nil},
-              else: {{:local, :invite, sdp}, nil}
-
-          req_sdp ->
-            {{:remote, :invite, req_sdp}, {:local, :invite, sdp}}
-        end
+        answer_after_provisional(req, sdp, invite)
 
       {{:local, :invite, _}, %SDP{} = sdp} ->
         {{:local, :invite, sdp}, nil}
 
       _ ->
         {offer, answer}
+    end
+  end
+
+  # With an offer in the INVITE, the exchange was completed in a provisional
+  # response: this is a new answer to the same offer. Without one, SDP that
+  # repeats the session already negotiated (for example the 200 after a
+  # PRACK) is not a new offer.
+  defp answer_after_provisional(req, sdp, invite) do
+    case SDP.from_message(req) do
+      nil ->
+        if repeated_session?(sdp, invite),
+          do: {nil, nil},
+          else: {{:local, :invite, sdp}, nil}
+
+      req_sdp ->
+        {{:remote, :invite, req_sdp}, {:local, :invite, sdp}}
     end
   end
 

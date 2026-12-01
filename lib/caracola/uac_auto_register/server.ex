@@ -291,23 +291,23 @@ defmodule Caracola.UACAutoRegister.Server do
   # The registrar grants the lifetime on the Contact expires parameter
   defp granted_expires(meta, interval) do
     contacts = Util.opt(meta, :contacts) || []
+    Enum.find_value(contacts, interval, &contact_expires/1)
+  end
 
-    Enum.find_value(contacts, interval, fn
-      %Caracola.URI{} = uri ->
-        case Caracola.URI.get_ext_param(uri, "expires") do
-          {:ok, value} when is_binary(value) ->
-            case Integer.parse(value) do
-              {n, ""} when n > 0 -> n
-              _ -> nil
-            end
+  defp contact_expires(%Caracola.URI{} = uri) do
+    case Caracola.URI.get_ext_param(uri, "expires") do
+      {:ok, value} when is_binary(value) -> positive_int(value)
+      _ -> nil
+    end
+  end
 
-          _ ->
-            nil
-        end
+  defp contact_expires(_), do: nil
 
-      _ ->
-        nil
-    end)
+  defp positive_int(value) do
+    case Integer.parse(value) do
+      {n, ""} when n > 0 -> n
+      _ -> nil
+    end
   end
 
   # Outbound registrations: the flow of a successful one is kept alive (if

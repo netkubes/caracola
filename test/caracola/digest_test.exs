@@ -2,6 +2,7 @@ defmodule Caracola.DigestTest do
   use ExUnit.Case, async: true
 
   alias Caracola.{Digest, Parser}
+  alias Caracola.Digest.SHA512256
 
   doctest Caracola.Digest
 
@@ -179,6 +180,36 @@ defmodule Caracola.DigestTest do
     # SHA-512/256 has its own initial values: it is not SHA-512 truncated
     refute Digest.ha1("a", "b", "c", :sha512_256) ==
              binary_part(Base.encode16(:crypto.hash(:sha512, "a:c:b"), case: :lower), 0, 64)
+  end
+
+  # The software hash is what OTP 27 runs. These vectors were checked against
+  # `:crypto.hash(:sha512_256, _)` on OTP 29, including the padding boundaries
+  # (111, 112 and 128 bytes) and a message of more than one block.
+  test "SHA-512/256 software hash matches FIPS 180-4" do
+    vectors = [
+      {"", "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a"},
+      {"abc", "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"},
+      {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+       "bde8e1f9f19bb9fd3406c90ec6bc47bd36d8ada9f11880dbc8a22a7078b6a461"},
+      {String.duplicate("a", 111),
+       "0239e429f98d0ed61ee8e2a7c30afe98c1c3a80ce5dff62a107e9c538f7632ce"},
+      {String.duplicate("a", 112),
+       "9216b5303edb66504570bee90e48ea5beaa5e9fe9f760bbd3e0460559fc005f6"},
+      {String.duplicate("a", 128),
+       "b88f97e274f9c1d49f181c8cbd01a9c74930ad055a46ac4499a1d601f1c80bf2"},
+      {String.duplicate("a", 1000),
+       "40eb4a70d4d69815407a9e272f0101cd67e3d11262a4a0bfc087712749c7fb53"},
+      {["a", ?:, "c", ?:, "b"],
+       "b91cfe590b97b505ce0b1ea1b20a7d308e6aa4a09e3b667e5f78d8b0a357e364"}
+    ]
+
+    for {data, expected} <- vectors do
+      assert Base.encode16(SHA512256.hash(data), case: :lower) == expected
+
+      if :sha512_256 in :crypto.supports(:hashs) do
+        assert SHA512256.hash(data) == :crypto.hash(:sha512_256, data)
+      end
+    end
   end
 
   test "realms" do

@@ -7,7 +7,10 @@ defmodule Caracola.Digest do
   and credentials, and verification.
 
   The algorithms are `:md5`, `:sha256` (`SHA-256`) and `:sha512_256`
-  (`SHA-512-256`). Nonce generation and tracking is left to the caller.
+  (`SHA-512-256`). SHA-512/256 is hashed by `:crypto` on OTP 28 and later.
+  OTP 27 has no `:sha512_256` digest, so that algorithm is computed from
+  FIPS 180-4 instead of failing the call. Nonce generation and tracking is
+  left to the caller.
 
   Unlike NkSIP, the realm keeps its case (it is part of the HA1 hash) and
   quoted values are unescaped.
@@ -20,6 +23,7 @@ defmodule Caracola.Digest do
 
   import Caracola.Util
 
+  alias Caracola.Digest.SHA512256
   alias Caracola.{Message, URI}
 
   @typedoc "A quality of protection: `:auth`, `:auth_int` or another token."
@@ -398,8 +402,19 @@ defmodule Caracola.Digest do
 
   defp new_cnonce, do: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 
-  # :md5, :sha256 and :sha512_256 are also the names of :crypto
-  defp hex(algorithm, data), do: Base.encode16(:crypto.hash(algorithm, data), case: :lower)
+  # :md5 and :sha256 are :crypto names on every supported OTP. :sha512_256
+  # is too, from OTP 28. OTP 27 raises :badarg, so that one is computed here.
+  @sha512_256_native? :sha512_256 in :crypto.supports(:hashs)
+
+  defp digest(:sha512_256, data) do
+    if @sha512_256_native?,
+      do: :crypto.hash(:sha512_256, data),
+      else: SHA512256.hash(data)
+  end
+
+  defp digest(algorithm, data), do: :crypto.hash(algorithm, data)
+
+  defp hex(algorithm, data), do: Base.encode16(digest(algorithm, data), case: :lower)
 
   defp algorithm_name(:md5), do: "MD5"
   defp algorithm_name(:sha256), do: "SHA-256"

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* **Digest.** SHA-512/256 works on OTP 27. That runtime's `:crypto` has no
+  `:sha512_256`, so the hash is computed from FIPS 180-4 instead of crashing
+  the call.
+
 ## 0.1.1 (2026-12-01)
 
 * **Replaces and Join.** A request is rejected with 403 unless the From is
