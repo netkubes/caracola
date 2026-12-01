@@ -154,9 +154,11 @@ can refresh the session with `Caracola.UAC.refresh/2`. Configuration:
 
 `Caracola.UAC.refer/3` with `refer_to: uri` asks the other party to send a
 request. With `Caracola.Refer`, an incoming REFER is accepted if
-`sip_refer(refer_to, req, call)` returns `true`, and the progress of the
-INVITE is notified to the referrer, which gets it in
-`sip_refer_update(subscription, status, call)`.
+`sip_refer/3` returns `true`. The referred request is an INVITE unless
+Refer-To carries `method` (a header parameter, a URI parameter or a URI
+header). Its progress is notified to the referrer in `sip_refer_update/3`.
+A request that fails before a transaction exists ends the subscription
+with a `message/sipfrag` 503.
 
 ## Replaces
 

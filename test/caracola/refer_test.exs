@@ -114,5 +114,32 @@ defmodule Caracola.ReferTest do
 
     assert_receive {Refer1, {:refer, ^subs, {:notify, "SIP/2.0 503 Service Unavailable"}}}, 2000
     assert_receive {Refer1, {:refer, ^subs, :terminated}}
+    refute_receive {Refer1, {:refer, ^subs, {:notify, _}}}
+  end
+
+  test "honours the Refer-To method", %{uri: uri} do
+    port = port(Refer3)
+
+    for target <- [
+          "<sip:127.0.0.1:#{port}>;method=OPTIONS",
+          "<sip:127.0.0.1:#{port};method=OPTIONS>",
+          "<sip:127.0.0.1:#{port}?method=OPTIONS>"
+        ] do
+      assert {:ok, 202, [subscription: subs]} = UAC.refer(Refer1, uri, refer_to: target)
+      assert_receive {Refer3, {:options, req}}
+      assert Caracola.URI.get_param(req.ruri, "method") == :error
+      assert_receive {Refer1, {:refer, ^subs, {:notify, "SIP/2.0 200 OK"}}}
+      assert_receive {Refer1, {:refer, ^subs, :terminated}}
+      assert Dialog.list(Refer2, refer_call_id(subs)) == []
+    end
+  end
+
+  test "sipfrag when the referred request never starts", %{uri: uri} do
+    assert {:ok, 202, [subscription: subs]} =
+             UAC.refer(Refer1, uri, refer_to: "<http://127.0.0.1/nope>")
+
+    assert_receive {Refer1, {:refer, ^subs, {:notify, "SIP/2.0 503 Service Unavailable"}}}, 2000
+    assert_receive {Refer1, {:refer, ^subs, :terminated}}
+    refute_receive {Refer1, {:refer, ^subs, {:notify, _}}}
   end
 end

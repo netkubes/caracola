@@ -5,6 +5,10 @@
 * **Digest.** SHA-512/256 works on OTP 27. That runtime's `:crypto` has no
   `:sha512_256`, so the hash is computed from FIPS 180-4 instead of crashing
   the call.
+* **REFER.** The `method` of Refer-To is honoured (header parameter, URI
+  parameter or URI header; the default remains INVITE). If the referred
+  request fails before a transaction exists, the subscription is terminated
+  with a `message/sipfrag` 503.
 
 ## 0.1.1 (2026-12-01)
 
