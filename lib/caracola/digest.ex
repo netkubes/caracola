@@ -404,15 +404,17 @@ defmodule Caracola.Digest do
 
   # :md5 and :sha256 are :crypto names on every supported OTP. :sha512_256
   # is too, from OTP 28. OTP 27 raises :badarg, so that one is computed here.
-  @sha512_256_native? :sha512_256 in :crypto.supports(:hashs)
-
+  # The check stays at runtime. A module attribute is true on OTP 28 and
+  # later, and Dialyzer then marks the software hash as unreachable.
   defp digest(:sha512_256, data) do
-    if @sha512_256_native?,
+    if sha512_256_native?(),
       do: :crypto.hash(:sha512_256, data),
       else: SHA512256.hash(data)
   end
 
   defp digest(algorithm, data), do: :crypto.hash(algorithm, data)
+
+  defp sha512_256_native?, do: :sha512_256 in :crypto.supports(:hashs)
 
   defp hex(algorithm, data), do: Base.encode16(digest(algorithm, data), case: :lower)
 
