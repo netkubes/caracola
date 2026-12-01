@@ -278,6 +278,102 @@ defmodule Caracola.PropertyTest do
     end
   end
 
+  # Compact names, line folding, percent-escapes, compressed IPv6 and a
+  # comma-joined Via are outside the round-trip generators, which only emit
+  # what the serializer writes.
+  @unstructured_compact [
+    {"s", "subject"},
+    {"b", "referred-by"},
+    {"d", "request-disposition"},
+    {"e", "content-encoding"},
+    {"j", "reject-contact"},
+    {"n", "identity-info"},
+    {"u", "allow-events"},
+    {"y", "identity"},
+    {"a", "accept-contact"}
+  ]
+
+  property "compact header names expand and folded lines join" do
+    check all(
+            {short, long} <- member_of(@unstructured_compact),
+            left <- alnum(),
+            right <- alnum(),
+            max_runs: 40
+          ) do
+      bin =
+        "OPTIONS sip:a@b SIP/2.0\r\n" <>
+          "Via: SIP/2.0/UDP h;branch=z9hG4bK1\r\n" <>
+          "From: <sip:a@b>;tag=1\r\n" <>
+          "To: <sip:a@b>\r\n" <>
+          "Call-ID: fold\r\n" <>
+          "CSeq: 1 OPTIONS\r\n" <>
+          "#{short}: #{left}\r\n" <>
+          "\t#{right}\r\n" <>
+          "Content-Length: 0\r\n\r\n"
+
+      assert {:ok, %Message{headers: headers}, ""} = Parser.parse(bin)
+      assert List.keyfind(headers, long, 0) == {long, left <> " " <> right}
+    end
+  end
+
+  property "percent-escapes and compressed IPv6 are kept verbatim" do
+    hex = string(Enum.concat([?0..?9, ?A..?F, ?a..?f]), length: 2)
+    group = string(Enum.concat([?0..?9, ?a..?f]), min_length: 1, max_length: 4)
+
+    check all(digits <- hex, left <- group, right <- group, max_runs: 40) do
+      user = "u%#{digits}"
+      assert {:ok, [%URI{user: ^user}]} = URI.parse("<sip:#{user}@example.com>")
+
+      host = "[#{left}::#{right}]"
+      assert {:ok, [%URI{domain: ^host}]} = URI.parse("<sip:#{host}>")
+    end
+  end
+
+  property "a comma joins Via values" do
+    check all(a <- alnum(), b <- alnum(), max_runs: 20) do
+      bin =
+        "SIP/2.0/UDP #{a}.example;branch=z9hG4bK#{a}, " <>
+          "SIP/2.0/UDP #{b}.example;branch=z9hG4bK#{b}"
+
+      assert {:ok, [%Via{domain: d1}, %Via{domain: d2}]} = Via.parse(bin)
+      assert d1 == "#{a}.example"
+      assert d2 == "#{b}.example"
+    end
+  end
+
+  property "a 400 for an invalid header parses back as that response" do
+    check all(call_id <- alnum(), branch <- alnum(), max_runs: 20) do
+      raw =
+        "OPTIONS sip:a@b SIP/2.0\r\n" <>
+          "v: SIP/2.0/UDP h;branch=z9hG4bK#{branch}\r\n" <>
+          "f: <sip:a@b>;tag=1\r\n" <>
+          "t: <sip:a@b>\r\n" <>
+          "i: #{call_id}\r\n" <>
+          "CSeq: 1 OPTIONS\r\n" <>
+          "Max-Forwards: nope\r\n" <>
+          "l: 0\r\n\r\n"
+
+      assert {:error, %Caracola.ParseError{reason: {:invalid, "Max-Forwards"}} = error} =
+               Parser.parse(raw)
+
+      assert {:ok, response} = Serializer.error_response(error)
+
+      assert {:ok,
+              %Message{class: {:resp, 400, "Invalid Max-Forwards"}, call_id: ^call_id} = msg, ""} =
+               Parser.parse(response)
+
+      assert {:ok, "z9hG4bK" <> ^branch} = Via.get_param(hd(msg.vias), "branch")
+    end
+  end
+
+  property "a response that fails to parse is not answered" do
+    check all(code <- integer(100..699), max_runs: 20) do
+      raw = "SIP/2.0 #{code} OK\r\nCSeq: nope\r\nContent-Length: 0\r\n\r\n"
+      assert {:error, %Caracola.ParseError{} = error} = Parser.parse(raw)
+      assert Serializer.error_response(error) == :error
+    end
+  end
+
   property "the parser never crashes" do
     check all(
             bin <- one_of([binary(), map(message(), &mutate(Serializer.encode(&1)))]),

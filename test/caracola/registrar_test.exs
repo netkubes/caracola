@@ -1,6 +1,7 @@
 defmodule Caracola.RegistrarTest do
   # Services have global names
   use ExUnit.Case, async: false
+  use ExUnitProperties
 
   alias Caracola.{Message, Registrar, UAC, URI}
   alias Caracola.Registrar.Contact
@@ -232,5 +233,30 @@ defmodule Caracola.RegistrarTest do
       |> Enum.sort()
 
     assert users == for(i <- 1..8, do: "c#{i}")
+  end
+
+  # Thousandths, so 330 is the 0.33 that a raw float generator would skip.
+  # The stored q is whatever Float.parse keeps, which is what Registrar uses.
+  property "q is stored as parsed, including zero and fractions" do
+    uri = start_registrar()
+
+    check all(
+            n <- one_of([constant(0), constant(330), constant(1000), integer(0..2_000)]),
+            max_runs: 25
+          ) do
+      text = n |> Kernel./(1000) |> :erlang.float_to_binary([:compact, decimals: 3])
+      {expected, ""} = Float.parse(text)
+      user = "q#{n}-#{System.unique_integer([:positive])}"
+
+      assert {:ok, 200, []} =
+               UAC.register(Client, uri,
+                 from: "<sip:#{user}@caracola>",
+                 contact: "<sip:c@127.0.0.1>;q=#{text}",
+                 expires: 300
+               )
+
+      assert [%Contact{q: ^expected}] =
+               Registrar.get_info(TestRegistrar, {:sip, user, "caracola"})
+    end
   end
 end
