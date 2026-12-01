@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-01)
+
 * **Digest.** SHA-512/256 works on OTP 27. That runtime's `:crypto` has no
   `:sha512_256`, so the hash is computed from FIPS 180-4 instead of crashing
   the call.
