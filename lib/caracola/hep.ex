@@ -67,7 +67,7 @@ defmodule Caracola.HEP do
   Encodes a HEPv3 packet with a SIP message. `time` is in microseconds of
   system time.
   """
-  @spec encode(packet()) :: binary()
+  @spec encode(packet()) :: binary() | :error
   def encode(packet) do
     {family, src, dst} =
       case {packet.src_ip, packet.dst_ip} do
@@ -97,7 +97,11 @@ defmodule Caracola.HEP do
     ]
 
     body = IO.iodata_to_binary(chunks)
-    <<"HEP3", byte_size(body) + 6::16, body::binary>>
+    size = byte_size(body) + 6
+
+    # HEPv3 lengths are 16 bits. A wrapped length would not decode, so the
+    # packet is not sent.
+    if size > 65_535, do: :error, else: <<"HEP3", size::16, body::binary>>
   end
 
   @doc "Decodes a HEPv3 packet (for tests and tools)."
@@ -181,7 +185,7 @@ defmodule Caracola.HEP do
         payload: IO.iodata_to_binary(Serializer.to_iodata(meta.message))
       })
 
-    :gen_udp.send(state.socket, state.host, state.port, packet)
+    if is_binary(packet), do: :gen_udp.send(state.socket, state.host, state.port, packet)
     :ok
   end
 

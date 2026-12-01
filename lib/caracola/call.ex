@@ -5,8 +5,9 @@ defmodule Caracola.Call do
   that call. Equivalent to NkSIP's `nksip_call_srv` and `nksip_router`.
 
   Call processes are started on demand, registered in a `Registry` of the
-  service (which also enforces `max_calls`) and stop when they have no
-  transactions or dialogs left. User callbacks run inside the call process and receive this
+  service and stop when they have no transactions or dialogs left.
+  `max_calls` is reserved with an atomic counter before the process starts
+  and released when it exits. User callbacks run inside the call process and receive this
   struct as the `call` argument.
 
   A process may stop right after a caller found it; in that case the work
@@ -17,7 +18,7 @@ defmodule Caracola.Call do
 
   require Logger
 
-  alias Caracola.Call.{Auth, Dialog, Event, Timers, Trans, UAC, UAS}
+  alias Caracola.Call.{Auth, Counter, Dialog, Event, Timers, Trans, UAC, UAS}
   alias Caracola.{Message, Util}
   alias Caracola.Transport.Port
 
@@ -51,6 +52,7 @@ defmodule Caracola.Call do
   ]
 
   @retries 5
+  @incoming :caracola_incoming
 
   ## ===================================================================
   ## API
@@ -139,19 +141,8 @@ defmodule Caracola.Call do
       pid = find(service, call_id) ->
         {:ok, pid}
 
-      count(service) >= max_calls(service) ->
-        {:error, :too_many_calls}
-
       true ->
-        case DynamicSupervisor.start_child(
-               {:via, PartitionSupervisor, {supervisor(service), call_id}},
-               {__MODULE__, {service, call_id}}
-             ) do
-          {:ok, pid} -> {:ok, pid}
-          # Started by someone else at the same time
-          :ignore -> find_or_start(service, call_id)
-          {:error, reason} -> {:error, reason}
-        end
+        start_reserved(service, call_id)
     end
   rescue
     # The registry or its tables are still starting (or stopping)
@@ -161,6 +152,57 @@ defmodule Caracola.Call do
   end
 
   defp max_calls(service), do: config(service)[:max_calls] || 100_000
+
+  # The slot is taken before the process exists, so two callers cannot both
+  # pass a check against the registry. The loser of a race (`:ignore`) and a
+  # failed start give the slot back. The process that stays owns the slot
+  # until it exits (see Caracola.Call.Counter). An existing call does not
+  # take another slot.
+  defp start_reserved(service, call_id) do
+    case Counter.reserve(service, max_calls(service)) do
+      :full ->
+        {:error, :too_many_calls}
+
+      :ok ->
+        try do
+          case DynamicSupervisor.start_child(
+                 {:via, PartitionSupervisor, {supervisor(service), call_id}},
+                 {__MODULE__, {service, call_id}}
+               ) do
+            {:ok, pid} ->
+              Counter.track(service, pid)
+              {:ok, pid}
+
+            # Started by someone else at the same time
+            :ignore ->
+              Counter.release(service)
+              find_or_start(service, call_id)
+
+            {:error, reason} ->
+              Counter.release(service)
+              {:error, reason}
+          end
+        catch
+          kind, reason ->
+            Counter.release(service)
+            :erlang.raise(kind, reason, __STACKTRACE__)
+        end
+    end
+  end
+
+  defp ensure_table(name) do
+    case :ets.whereis(name) do
+      :undefined ->
+        try do
+          :ets.new(name, [:named_table, :public, :set])
+        catch
+          :error, :badarg -> name
+        end
+
+      _tid ->
+        name
+    end
+  end
 
   @doc false
   def config(service) do
@@ -183,11 +225,32 @@ defmodule Caracola.Call do
   end
 
   defp incoming(%Message{service: service} = msg) do
+    ensure_table(@incoming)
+    :ets.insert(@incoming, {msg.id})
+
     case work(service, msg.call_id, {:incoming, msg}, 5_000) do
       :ok ->
         :ok
 
+      # The call did not enter handle_call in time. Exactly one side sends
+      # the 503: the side that still finds the token. If the call took it,
+      # it will answer for real and this 503 must not go out.
+      {:error, {:exit, :timeout}} ->
+        case :ets.take(@incoming, msg.id) do
+          [_] ->
+            Logger.warning("could not process SIP message: {:exit, :timeout}",
+              call_id: msg.call_id
+            )
+
+            reply_stateless(msg, 503)
+
+          [] ->
+            :ok
+        end
+
       {:error, error} ->
+        :ets.delete(@incoming, msg.id)
+
         Logger.warning("could not process SIP message: #{inspect(error)}", call_id: msg.call_id)
 
         reply_stateless(msg, 503)
@@ -205,6 +268,14 @@ defmodule Caracola.Call do
 
   @doc false
   def start_link({service, call_id}), do: GenServer.start_link(__MODULE__, {service, call_id})
+
+  @impl true
+  def terminate(_reason, %__MODULE__{}), do: Counter.drop(self())
+
+  defp take_incoming(id) do
+    ensure_table(@incoming)
+    :ets.take(@incoming, id) != []
+  end
 
   @impl true
   def init({service, call_id}) do
@@ -231,8 +302,13 @@ defmodule Caracola.Call do
 
   @impl true
   def handle_call({:work, {:incoming, msg}}, _from, call) do
-    # The sender (a transport process) does not wait for the processing
-    {:reply, :ok, call, {:continue, {:incoming, msg}}}
+    # The sender (a transport process) does not wait for the processing.
+    # A missing token means it already gave up and answered 503.
+    if take_incoming(msg.id) do
+      {:reply, :ok, call, {:continue, {:incoming, msg}}}
+    else
+      {:reply, :ok, call}
+    end
   end
 
   def handle_call({:work, work}, from, call), do: next(do_work(work, from, call))

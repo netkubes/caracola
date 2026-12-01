@@ -1,5 +1,76 @@
 # Changelog
 
+## 0.1.1 (2026-12-01)
+
+* **Replaces and Join.** A request is rejected with 403 unless the From is
+  a party of the dialog or the service allows it.
+  `sip_replaces_authorize/3` and `sip_join_authorize/3` return `true` to
+  allow a third party (attended transfer, call pickup, barge-in) and
+  `false` to deny even a party.
+* **STIR/SHAKEN.** `enforce: :invalid` or `:all` with an empty `:trusted`
+  list fails when the service starts
+  (`:stir_shaken_enforce_without_trust`). Verification tries every
+  Identity header; one success is enough.
+* **`max_calls`.** The slot is reserved before the call process exists and
+  released when that process exits, including when it is killed. Over the
+  limit, the caller gets `{:error, :too_many_calls}`.
+* A SIP message the call process does not pick up in time is answered with
+  one 503. If the process already took it, that 503 is not sent.
+* **Digest.** `Caracola.Digest.response/5` implements `qop: :auth_int`. A
+  nonce belongs to the Call-ID that issued it and to the client address.
+  With `qop`, `nc` must increase; the non-2xx ACK may reuse the `nc` of
+  the INVITE it acknowledges. That ACK also copies `Authorization` and
+  `Proxy-Authorization`.
+* **CANCEL.** It is no longer matched on the source address. A CANCEL that
+  finds the INVITE transaction after a final response is answered with 200
+  and does not change that response.
+* A response Via without a branch does not crash the UAC. `OPTIONS *` is
+  parsed as a URI with domain `"*"`.
+* **Registrar.** A missing `q` stays 1.0, `q=0` is kept, and a negative or
+  invalid `q` is a 400. Any expiration below `:min_time` is a 423.
+  Registrations of the same address-of-record are serialized. In a cluster,
+  deleting every contact leaves a tombstone so an older write cannot
+  restore it. A `reg-id` without `+sip.instance`, when outbound is enabled,
+  is rejected.
+* **Proxy.** A missing Max-Forwards is forwarded as 70. A stateless send
+  failure is answered with 503.
+* **DNS failover (RFC 3263).** A 503, or timer B or F, tries the next
+  target. The INVITE is acknowledged before the next one is sent. A UDP
+  message that is too large is retried over TCP, resolving `_sip._tcp` when
+  the request URI had no port.
+* **Session timers.** Rewriting Session-Expires keeps `;refresher=`. A 2xx
+  that has the header and no refresher makes the UAC refresh.
+* **Offer/answer.** An answer that repeats the current SDP session version
+  is not treated as a new offer.
+* **TCP keepalive (RFC 5626).** A ping split across reads stays one ping. A
+  lone CRLF that is not followed by another within 50 ms is a pong.
+* **B2BUA.** While the B INVITE is in progress, a CANCEL, an early BYE or
+  the end of the A dialog leaves the bridge up. A later 2xx is acknowledged
+  and the B leg is hung up. A session refresh of an answered leg is sent
+  again on that leg.
+* **Automatic registration.** The refresh is scheduled from the granted
+  Contact expiration. A new `start_register/4` for the same id ignores the
+  result of the REGISTER still in flight. A 2xx resets the outbound failure
+  count.
+* **GRUU.** Temporary GRUUs are encrypted and authenticated. Set
+  `sip: [gruu_secret: secret]` (at least 16 bytes, the same on every node)
+  so they survive a restart and resolve on another node. Without it, the
+  key stays local to the node.
+* **Push.** Every push contact gets its own Feature-Caps header.
+* **Asserted identity.** An untrusted source loses both
+  P-Asserted-Identity and P-Preferred-Identity.
+* **HEP.** A packet whose body does not fit in the 16-bit length is dropped
+  instead of being truncated.
+* **Overload control.** `:start` is `nil` or a float strictly between 0 and
+  1. A wrapped `oc-seq` is recognized.
+* **PUBLISH.** An explicit expiration of 0 stays 0. An initial PUBLISH with
+  Expires 0 and no SIP-If-Match is not stored.
+* **CI** also runs the tests on Elixir 1.18 / OTP 27. `.gitignore` ignores
+  `.claude/`.
+* Guides and moduledocs: the safety-net timeouts, the PUBLISH metas, the
+  nonce scope, `ready?/1`, Recv-Info (INVITE and responses 101–299), the
+  B2BUA cases above, and `Caracola.History` as a helper.
+
 ## 0.1.0 (2026-11-26)
 
 First stable version, with the same code as 0.1.0-rc.3.

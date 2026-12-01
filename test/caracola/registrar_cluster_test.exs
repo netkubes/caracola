@@ -45,6 +45,37 @@ defmodule Caracola.Registrar.ClusterTest do
       assert [_] = Registrar.find(ClusterReg, @aor)
       assert {:ok, _} = Cluster.sync(ClusterReg, node())
     end
+
+    test "concurrent versions keep the newest" do
+      expires = System.os_time(:second) + 60
+      key = {ClusterReg, @aor}
+
+      for _ <- 1..30 do
+        :ets.delete(:caracola_registrar, key)
+
+        Task.await_many([
+          Task.async(fn -> Store.write(ClusterReg, @aor, [:v2], expires, 2) end),
+          Task.async(fn -> Store.write(ClusterReg, @aor, [:v3], expires, 3) end)
+        ])
+
+        assert [{@aor, [:v3], ^expires, 3}] = Store.dump(ClusterReg)
+      end
+    end
+
+    test "a clear leaves a tombstone that rejects an older write" do
+      expires = System.os_time(:second) + 60
+      # setup already cleared this AOR, and that tombstone is newer than 100
+      :ets.delete(:caracola_registrar, {ClusterReg, @aor})
+      assert Store.write(ClusterReg, @aor, [:current], expires, 100)
+      assert Registrar.clear(ClusterReg) == :ok
+      assert Registrar.find(ClusterReg, @aor) == []
+
+      refute Store.write(ClusterReg, @aor, [:old], expires, 50)
+      assert :ok = Store.load(ClusterReg, [{@aor, [:synced], expires, 50}])
+      assert Registrar.find(ClusterReg, @aor) == []
+      assert [{@aor, [], _, version}] = Store.dump(ClusterReg)
+      assert version > 100
+    end
   end
 
   @tag :cluster

@@ -36,6 +36,7 @@ defmodule Caracola.Transport.TCP do
      %{
        port: port,
        buffer: "",
+       crlf_timer: nil,
        idle_timeout: state.idle_timeout,
        timer: start_timer(nil, state.idle_timeout)
      }}
@@ -49,8 +50,12 @@ defmodule Caracola.Transport.TCP do
            state.port,
            &ThousandIsland.Socket.send(socket, &1)
          ) do
-      {:ok, buffer} -> {:continue, touch(%{state | buffer: buffer})}
-      {:close, _reason} -> {:close, state}
+      {:ok, buffer} ->
+        {:continue,
+         touch(%{state | buffer: buffer, crlf_timer: Stream.arm_pong(buffer, state.crlf_timer)})}
+
+      {:close, _reason} ->
+        {:close, state}
     end
   end
 
@@ -70,6 +75,11 @@ defmodule Caracola.Transport.TCP do
   def handle_info(:keepalive_pong, {socket, state}) do
     if pid = state[:keepalive], do: send(pid, :keepalive_pong)
     {:noreply, {socket, state}}
+  end
+
+  # A lone CRLF held by Stream was not followed by another CRLF: it is a pong.
+  def handle_info(:crlf_pong, {socket, state}) do
+    {:noreply, {socket, %{state | buffer: Stream.flush_pong(state.buffer), crlf_timer: nil}}}
   end
 
   def handle_info(:idle_timeout, {socket, state}) do

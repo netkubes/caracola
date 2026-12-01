@@ -147,6 +147,12 @@ defmodule Caracola.SDP do
   def newer?(%__MODULE__{vsn: vsn2}, %__MODULE__{vsn: vsn1}), do: vsn2 > vsn1
   def newer?(_, _), do: false
 
+  @doc false
+  # Same session version. A re-serialized body can differ and still be the
+  # same session, so this compares `vsn` only.
+  def same_session?(%__MODULE__{vsn: vsn}, %__MODULE__{vsn: vsn}), do: true
+  def same_session?(_, _), do: false
+
   ## ===================================================================
   ## Parsing
   ## ===================================================================

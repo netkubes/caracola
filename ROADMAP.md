@@ -8,8 +8,9 @@ nodes of a cluster), 100rel, session timers, REFER, Replaces, Join,
 PUBLISH, automatic registration, SIP outbound, GRUU, presence, dialog
 state, message waiting, conference state, rate limiting, overload
 control, dispatcher, STIR/SHAKEN, push notifications, B2BUA, watcher
-information, call history, INFO packages and session recording, and
-captures to Homer with HEP. It is tested against SIPp, FreeSWITCH,
+information, INFO packages and session recording, and captures to Homer
+with HEP. History-Info and Diversion are a helper (`Caracola.History`),
+not a plugin. It is tested against SIPp, FreeSWITCH,
 baresip and Asterisk, for interoperability and under load (see
 [Interoperability and performance](guides/14-interoperability-and-performance.md)).
 

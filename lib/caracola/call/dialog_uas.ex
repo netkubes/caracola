@@ -328,7 +328,7 @@ defmodule Caracola.Call.DialogUAS do
 
   defp do_response(_method, _code, _req, _resp, dialog, call), do: Call.Dialog.store(dialog, call)
 
-  defp invite_answer(code, req, resp, %Invite{sdp_offer: offer, sdp_answer: answer}) do
+  defp invite_answer(code, req, resp, %Invite{sdp_offer: offer, sdp_answer: answer} = invite) do
     case {offer, SDP.from_message(resp)} do
       {{:remote, :invite, _}, %SDP{} = sdp} ->
         {offer, {:local, :invite, sdp}}
@@ -338,10 +338,17 @@ defmodule Caracola.Call.DialogUAS do
 
       {nil, %SDP{} = sdp} ->
         # With an offer in the INVITE, the exchange was completed in a
-        # provisional response: this is a new answer to the same offer
+        # provisional response: this is a new answer to the same offer.
+        # Without one, SDP that repeats the session already negotiated
+        # (for example the 200 after a PRACK) is not a new offer.
         case SDP.from_message(req) do
-          nil -> {{:local, :invite, sdp}, nil}
-          req_sdp -> {{:remote, :invite, req_sdp}, {:local, :invite, sdp}}
+          nil ->
+            if repeated_session?(sdp, invite),
+              do: {nil, nil},
+              else: {{:local, :invite, sdp}, nil}
+
+          req_sdp ->
+            {{:remote, :invite, req_sdp}, {:local, :invite, sdp}}
         end
 
       {{:local, :invite, _}, %SDP{} = sdp} ->
@@ -351,4 +358,7 @@ defmodule Caracola.Call.DialogUAS do
         {offer, answer}
     end
   end
+
+  defp repeated_session?(sdp, %Invite{local_sdp: local, remote_sdp: remote}),
+    do: SDP.same_session?(sdp, local) or SDP.same_session?(sdp, remote)
 end

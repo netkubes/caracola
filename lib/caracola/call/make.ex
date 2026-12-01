@@ -46,7 +46,10 @@ defmodule Caracola.Call.Make do
     :reg_id,
     :contact_params,
     :record_flow,
-    :route_flow
+    :route_flow,
+    # Forwarded to DNS when the request is sent (`:resolver`, `:cache`).
+    :resolver,
+    :cache
   ]
 
   @dialog_methods [:invite, :subscribe, :notify, :refer, :update]
@@ -307,10 +310,16 @@ defmodule Caracola.Call.Make do
 
   @doc """
   Generates the ACK for a non-2xx final response to an INVITE (RFC 3261
-  §17.1.1.3): as the INVITE, with the To of the response and the top Via.
+  §17.1.1.3): as the INVITE, with the To of the response, the top Via, and
+  the `Authorization` and `Proxy-Authorization` headers of the INVITE.
   """
   @spec ack(Message.t(), Message.t()) :: Message.t()
   def ack(%Message{vias: [via | _], cseq: {cseq, _}} = req, %Message{to: to, to_tag: to_tag}) do
+    auth =
+      for {name, value} <- req.headers,
+          name in ["authorization", "proxy-authorization"],
+          do: {name, value}
+
     %{
       clean(req)
       | class: {:req, :ack},
@@ -319,7 +328,8 @@ defmodule Caracola.Call.Make do
         vias: [via],
         to: to,
         to_tag: to_tag,
-        routes: req.routes
+        routes: req.routes,
+        headers: auth
     }
   end
 

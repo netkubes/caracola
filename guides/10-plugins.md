@@ -178,8 +178,8 @@ party to join a call.
 ## INFO packages
 
 With `Caracola.InfoPackages` (RFC 6086) and `info_packages: ["dtmf"]`, the
-INVITEs of the service and their responses say in `Recv-Info` which
-packages it accepts, INFOs of those packages go to
+INVITEs of the service and the responses from 101 to 299 say in
+`Recv-Info` which packages it accepts, INFOs of those packages go to
 `sip_info_package/3`, and the others get a 469.
 `Caracola.InfoPackages.send/4` sends an INFO of a package the remote side
 accepts. INFOs without package work as before.
@@ -203,8 +203,11 @@ defcb sip_b2bua_sdp(sdp, _from, _bridge), do: MyApp.MediaRelay.rewrite(sdp)
 
 Responses, BYEs, re-INVITEs, UPDATEs, INFOs and CANCELs go from one leg to
 the other, and `sip_b2bua_update/2` tells when the call is answered and
-when it ends (for billing, for example). `Caracola.B2BUA.hangup/2` ends a
-call.
+when it ends (for billing, for example). While the B INVITE is still in
+progress, a CANCEL, an early BYE or the end of the A dialog leaves the
+bridge up until that INVITE finishes: a 2xx is ACKed and the B leg is hung
+up. A session refresh of an answered leg is sent again on that leg.
+`Caracola.B2BUA.hangup/2` ends a call.
 
 ## Session recording
 

@@ -2,8 +2,8 @@ defmodule Caracola.AutoRegisterTest do
   # Services have global names
   use ExUnit.Case, async: false
 
-  alias Caracola.{Registrar, UACAutoRegister}
-  alias Caracola.Test.AutoUA
+  alias Caracola.{Registrar, UACAutoRegister, URI}
+  alias Caracola.Test.{AutoUA, Raw}
   alias Caracola.Test.Registrar, as: TestRegistrar
 
   import Caracola.Test.Helpers
@@ -83,5 +83,76 @@ defmodule Caracola.AutoRegisterTest do
              Caracola.UAC.register(AutoUA, uri, [:contact, get_meta: ["service-route"]])
 
     assert :ok = UACAutoRegister.stop_register(AutoUA, :reg1)
+  end
+
+  test "refresh follows the expiration the registrar granted", %{uri: _uri} do
+    stop_supervised!(TestRegistrar)
+    rport = start_service(TestRegistrar, registrar: [min_time: 1, max_time: 60])
+
+    assert {:ok, true} =
+             UACAutoRegister.start_register(AutoUA, :capped, "sip:127.0.0.1:#{rport}",
+               expires: 3600
+             )
+
+    [contact] = Registrar.find(TestRegistrar, :sip, "auto", "caracola")
+    assert URI.get_ext_param(contact, "expires") == {:ok, "60"}
+
+    assert [{:capped, true, next}] = UACAutoRegister.get_registers(AutoUA)
+    assert next in 50..54
+  end
+
+  test "a late result of a replaced register does not move cseq or next", %{uri: uri} do
+    {socket, port} = Raw.open!()
+    slow = "sip:127.0.0.1:#{port}"
+
+    task =
+      Task.async(fn ->
+        UACAutoRegister.start_register(AutoUA, :race, slow, expires: 3600)
+      end)
+
+    {ip, remote, packet} = Raw.recv!(socket)
+
+    assert {:ok, true} = UACAutoRegister.start_register(AutoUA, :race, uri, expires: 8)
+    item = register_item(:race)
+    assert is_integer(item.cseq) and is_integer(item.next)
+
+    # The first REGISTER is still in flight. Its process stays up for timer K
+    # after the 200, so the sync point is the spawned sender exiting: it sends
+    # {:result, old_attempt} and then stops. get_state runs after that message.
+    server = register_server()
+    eventually(fn -> length(register_spawns(server)) == 1 end)
+    [sender] = register_spawns(server)
+    ref = Process.monitor(sender)
+
+    Raw.send!(
+      socket,
+      ip,
+      remote,
+      Raw.response(packet, 200, "OK", ["Contact: <sip:auto@127.0.0.1>;expires=3600"])
+    )
+
+    assert_receive {:DOWN, ^ref, :process, ^sender, _}, 2_000
+    :sys.get_state(server)
+
+    assert register_item(:race).cseq == item.cseq
+    assert register_item(:race).next == item.next
+    assert register_item(:race).attempt == item.attempt
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  # The process spawned to send one registration is linked only to the server.
+  defp register_spawns(server) do
+    {:links, links} = Process.info(server, :links)
+
+    Enum.filter(links, fn pid ->
+      match?({:links, [^server]}, Process.info(pid, :links))
+    end)
+  end
+
+  defp register_server, do: Process.whereis(Module.concat(AutoUA, Sip.UACAutoRegister))
+
+  defp register_item(id) do
+    %{reg: %{^id => item}} = :sys.get_state(register_server())
+    item
   end
 end

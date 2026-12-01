@@ -32,7 +32,7 @@ defmodule Caracola.B2BUA.Bridge do
       meta: Util.opt(opts, :meta)
     }
 
-    state = %{bridge: bridge, req: req, uac: nil, ack: nil, pending: %{}}
+    state = %{bridge: bridge, req: req, uac: nil, ack: nil, pending: %{}, stopping: nil}
     {:ok, state, {:continue, {:invite, uri, opts}}}
   end
 
@@ -61,10 +61,16 @@ defmodule Caracola.B2BUA.Bridge do
   @impl true
   def handle_call(:get, _from, state), do: {:reply, {:ok, state.bridge}, state}
 
-  def handle_call(:hangup, _from, %{bridge: %{status: :calling}} = state) do
+  def handle_call(:hangup, _from, %{bridge: %{status: :calling}, stopping: nil} = state) do
     UAC.cancel(state.uac)
     Caracola.reply(state.req, :request_terminated)
-    {:stop, :normal, :ok, update(state, {:stop, :hangup})}
+    # Stay up until the B INVITE finishes, so a 200 can still be ACKed and
+    # hung up.
+    {:reply, :ok, %{state | stopping: :hangup}}
+  end
+
+  def handle_call(:hangup, _from, %{bridge: %{status: :calling}} = state) do
+    {:reply, :ok, state}
   end
 
   def handle_call(:hangup, _from, %{bridge: bridge} = state) do
@@ -73,6 +79,22 @@ defmodule Caracola.B2BUA.Bridge do
   end
 
   @impl true
+  # The B INVITE is still in flight and this bridge is already going away
+  def handle_info({:uac, :invite, {:resp, code, _resp}}, %{stopping: reason} = state)
+      when reason != nil and code < 200 do
+    {:noreply, state}
+  end
+
+  def handle_info({:uac, :invite, {:resp, code, resp}}, %{stopping: reason} = state)
+      when reason != nil and code < 300 do
+    ack_and_bye(state, resp)
+    stop(reason, state)
+  end
+
+  def handle_info({:uac, :invite, _reply}, %{stopping: reason} = state) when reason != nil do
+    stop(reason, state)
+  end
+
   # Responses of the B leg
   def handle_info({:uac, :invite, {:resp, code, resp}}, state) when code < 200 do
     Caracola.reply(state.req, {code, reply_opts(resp, :b, state.bridge)})
@@ -137,9 +159,14 @@ defmodule Caracola.B2BUA.Bridge do
   ## Legs
   ## ===================================================================
 
-  defp leg(:a, :cancel, %{bridge: %{status: :calling}} = state) do
+  defp leg(:a, :cancel, %{bridge: %{status: :calling}, stopping: nil} = state) do
     UAC.cancel(state.uac)
-    stop(:cancelled, state)
+    {:noreply, %{state | stopping: :cancelled}}
+  end
+
+  defp leg(:a, {:bye, _req}, %{bridge: %{status: :calling}, stopping: nil} = state) do
+    UAC.cancel(state.uac)
+    {:noreply, %{state | stopping: {:bye, :a}}}
   end
 
   defp leg(leg, {:bye, _req}, %{bridge: %{status: :answered} = bridge} = state) do
@@ -152,15 +179,26 @@ defmodule Caracola.B2BUA.Bridge do
     {:noreply, %{state | ack: nil}}
   end
 
+  defp leg(leg, {:refresh, dialog, _sdp}, %{bridge: %{status: :answered}} = state) do
+    if dialog == dialog(leg, state.bridge) do
+      case UAC.refresh(dialog, [:async]) do
+        {:async, _} -> :ok
+        {:error, error} -> Logger.warning("could not refresh leg #{leg}: #{inspect(error)}")
+      end
+    end
+
+    {:noreply, state}
+  end
+
   defp leg(leg, {:request, req}, state), do: forward(leg, req, state)
 
   # Only the end of the dialogs of the bridge counts: during the call, the
   # early dialogs of the B leg end without ending it
   defp leg(leg, {:dialog_stop, dialog, reason}, %{bridge: bridge} = state) do
     cond do
-      bridge.status == :calling and leg == :a ->
+      bridge.status == :calling and leg == :a and state.stopping == nil ->
         UAC.cancel(state.uac)
-        stop({:dialog_stop, leg, reason}, state)
+        {:noreply, %{state | stopping: {:dialog_stop, leg, reason}}}
 
       bridge.status == :answered and dialog == dialog(leg, bridge) ->
         UAC.bye(dialog(other(leg), bridge), [:async])
@@ -225,6 +263,12 @@ defmodule Caracola.B2BUA.Bridge do
   ## ===================================================================
   ## Util
   ## ===================================================================
+
+  defp ack_and_bye(state, resp) do
+    b = Dialog.handle(resp)
+    if state.ack in [nil, :pending], do: UAC.ack(b)
+    UAC.bye(b, [:async])
+  end
 
   defp callback(tag) do
     pid = self()

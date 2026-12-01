@@ -316,23 +316,40 @@ defmodule Caracola.Transport do
   """
   @spec send_message(term(), target(), (Port.t() -> iodata() | Message.t()), keyword()) ::
           {:ok, Port.t(), iodata() | Message.t()} | {:error, term()}
-  def send_message(service, target, make, opts \\ [])
-
-  def send_message(service, {transport, ip, port}, make, opts),
-    do: send_to(service, {transport, ip, port}, make, opts)
-
-  def send_message(service, target, make, opts) do
-    with {:ok, uris} <- parse_target(target),
-         {:ok, targets} <- DNS.resolve(uris, opts),
-         do: send_first(service, targets, make, uri_opts(opts, uris), {:error, :no_targets})
+  def send_message(service, target, make, opts \\ []) do
+    case send_message_targets(service, target, make, opts) do
+      {:ok, port, msg, _rest} -> {:ok, port, msg}
+      {:error, _} = error -> error
+    end
   end
 
-  # RFC 3263 failover: tries each target until one works
+  @doc false
+  # Like `send_message/4`, and the targets still to try after the one that
+  # worked (RFC 3263). The call keeps them for a later 503 or timeout.
+  def send_message_targets(service, target, make, opts \\ [])
+
+  def send_message_targets(service, {transport, ip, port}, make, opts) do
+    case send_to(service, {transport, ip, port}, make, opts) do
+      {:ok, port, msg} -> {:ok, port, msg, []}
+      {:ok, port, msg, rest} -> {:ok, port, msg, rest}
+      {:error, _} = error -> error
+    end
+  end
+
+  def send_message_targets(service, target, make, opts) do
+    with {:ok, uris} <- parse_target(target),
+         {:ok, targets} <- DNS.resolve(uris, opts) do
+      send_first(service, targets, make, uri_opts(opts, uris), {:error, :no_targets})
+    end
+  end
+
+  # RFC 3263 failover: tries each target until one works, and returns the rest
   defp send_first(_service, [], _make, _opts, last_error), do: last_error
 
   defp send_first(service, [target | rest], make, opts, _last_error) do
     case send_to(service, target, make, opts) do
-      {:ok, port, msg} -> {:ok, port, msg}
+      {:ok, port, msg} -> {:ok, port, msg, rest}
+      {:ok, port, msg, replaced} -> {:ok, port, msg, replaced}
       {:error, reason} -> send_first(service, rest, make, opts, {:error, reason})
     end
   end
@@ -389,11 +406,37 @@ defmodule Caracola.Transport do
         transmit(udp, msg, data)
 
       opts[:udp_to_tcp] ->
-        send_to(service, {:tcp, udp.remote_ip, udp.remote_port}, make, opts)
+        tcp_fallback(service, udp, make, opts)
 
       true ->
         {:error, :udp_too_large}
     end
+  end
+
+  # An oversized UDP request whose URI has no port is sent again as TCP, so
+  # DNS looks up `_sip._tcp`. An explicit port, or no URI, uses TCP to the
+  # same address. `udp_to_tcp: false` stops this from looping.
+  defp tcp_fallback(service, udp, make, opts) do
+    opts = Keyword.put(opts, :udp_to_tcp, false)
+
+    case opts[:request_uri] do
+      %URI{port: nil} = uri ->
+        case send_message_targets(service, force_tcp(uri), make, opts) do
+          {:ok, port, msg, rest} -> {:ok, port, msg, rest}
+          {:error, _} = error -> error
+        end
+
+      _ ->
+        send_to(service, {:tcp, udp.remote_ip, udp.remote_port}, make, opts)
+    end
+  end
+
+  defp force_tcp(%URI{} = uri) do
+    drop = fn params ->
+      Enum.reject(params, fn {name, _} -> Util.ascii_downcase(name) == "transport" end)
+    end
+
+    %{uri | params: [{"transport", "tcp"} | drop.(uri.params)], ext_params: drop.(uri.ext_params)}
   end
 
   defp connect_send(service, transport, ip, port, make, opts) do

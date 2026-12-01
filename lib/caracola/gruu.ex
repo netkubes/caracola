@@ -23,6 +23,9 @@ defmodule Caracola.Gruu do
       Contact parameters. A new temporary GRUU is generated in each
       registration; all of them are invalidated when the Call-ID changes.
       `registrar_find/2` finds the contacts of a URI, which can be a GRUU.
+      Set `sip: [gruu_secret: secret]` (at least 16 bytes, the same on every
+      node) so temporary GRUUs survive a restart and resolve on another node
+      of the registrar cluster. Without it, the key is local to this node.
   """
 
   use Malla.Plugin, plugin_deps: [Caracola]
@@ -69,7 +72,7 @@ defmodule Caracola.Gruu do
   end
 
   defp find_temp(service, uri) do
-    case decrypt(uri.user) do
+    case decrypt(service, uri.user) do
       {:ok, {aor, instance, pos}} ->
         find(service, aor, fn meta ->
           meta[:gruu_instance] == instance and Map.get(meta, :gruu_temp_min, 0) <= pos
@@ -113,9 +116,9 @@ defmodule Caracola.Gruu do
 
   @doc false
   # A Contact can not be a temporary GRUU of the AOR being registered
-  def check_contact(%URI{} = contact, aor) do
+  def check_contact(%URI{} = contact, aor, service) do
     with {:ok, nil} <- URI.get_param(contact, "gr"),
-         {:ok, {^aor, _, _}} <- decrypt(contact.user) do
+         {:ok, {^aor, _, _}} <- decrypt(service, contact.user) do
       throw({:reply, {:forbidden, "Invalid Contact"}})
     end
 
@@ -143,7 +146,7 @@ defmodule Caracola.Gruu do
 
         temp = %URI{
           scheme: scheme,
-          user: encrypt({aor, instance, next}),
+          user: encrypt(req.service, {aor, instance, next}),
           domain: domain,
           params: [{"gr", nil}]
         }
@@ -164,30 +167,51 @@ defmodule Caracola.Gruu do
 
   defp aor(%URI{scheme: scheme, user: user, domain: domain}), do: {scheme, user, domain}
 
-  # Temporary GRUUs carry the AOR, instance and position, encrypted
-  defp encrypt(term) do
+  # Temporary GRUUs carry the AOR, instance and position, encrypted and
+  # authenticated. `gruu_secret` is shared by the cluster; otherwise the key
+  # is this node's id and a temporary GRUU does not resolve elsewhere.
+  defp encrypt(service, term) do
+    {key, mac_key} = material(service)
     iv = :crypto.strong_rand_bytes(16)
-    data = :crypto.crypto_one_time(:aes_128_cfb128, key(), iv, :erlang.term_to_binary(term), true)
-    Base.url_encode64(iv <> data, padding: false)
+    data = :crypto.crypto_one_time(:aes_128_cfb128, key, iv, :erlang.term_to_binary(term), true)
+    mac = :crypto.mac(:hmac, :sha256, mac_key, iv <> data)
+    Base.url_encode64(iv <> data <> binary_part(mac, 0, 16), padding: false)
   end
 
-  defp decrypt(user) when is_binary(user) do
-    case Base.url_decode64(user, padding: false) do
-      {:ok, <<iv::binary-16, data::binary>>} ->
-        bin = :crypto.crypto_one_time(:aes_128_cfb128, key(), iv, data, false)
-        {_aor, _instance, _pos} = term = :erlang.binary_to_term(bin, [:safe])
-        {:ok, term}
+  defp decrypt(service, user) when is_binary(user) do
+    {key, mac_key} = material(service)
 
-      _ ->
-        :error
+    with {:ok, <<iv::binary-16, rest::binary>>} <- Base.url_decode64(user, padding: false),
+         size when size > 0 <- byte_size(rest) - 16,
+         <<data::binary-size(^size), mac::binary-16>> <- rest,
+         true <- mac_ok?(mac_key, iv <> data, mac) do
+      bin = :crypto.crypto_one_time(:aes_128_cfb128, key, iv, data, false)
+      {_aor, _instance, _pos} = term = :erlang.binary_to_term(bin, [:safe])
+      {:ok, term}
+    else
+      _ -> :error
     end
   rescue
     _ -> :error
   end
 
-  defp decrypt(_user), do: :error
+  defp decrypt(_service, _user), do: :error
 
-  defp key, do: binary_part(:crypto.hash(:sha256, Util.global_id()), 0, 16)
+  defp mac_ok?(mac_key, data, mac) do
+    expected = binary_part(:crypto.mac(:hmac, :sha256, mac_key, data), 0, 16)
+    byte_size(mac) == byte_size(expected) and :crypto.hash_equals(mac, expected)
+  end
+
+  defp material(service) do
+    secret =
+      case Caracola.Call.config(service)[:gruu_secret] do
+        bin when is_binary(bin) and byte_size(bin) >= 16 -> bin
+        _ -> Util.global_id()
+      end
+
+    <<key::binary-16, mac_key::binary-16>> = :crypto.hash(:sha256, secret)
+    {key, mac_key}
+  end
 
   ## ===================================================================
   ## Plugin

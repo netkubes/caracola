@@ -144,11 +144,15 @@ defmodule Caracola.AssertedIdentity do
     end
   end
 
-  # Identities asserted by untrusted nodes are removed
+  # Identities from outside the trust domain are removed (RFC 3325): both
+  # P-Asserted-Identity and P-Preferred-Identity.
   defcb caracola_received_request(%Message{port: %{remote_ip: ip}} = req, call) do
-    if Message.header(req, "p-asserted-identity") != [] and not trusted?(call.service, ip),
-      do: {:cont, [Message.remove_header(req, "p-asserted-identity"), call]},
-      else: :cont
+    if trusted?(call.service, ip) do
+      :cont
+    else
+      req = strip(req, "p-asserted-identity")
+      {:cont, [strip(req, "p-preferred-identity"), call]}
+    end
   end
 
   defcb caracola_received_request(_req, _call), do: :cont
@@ -156,6 +160,10 @@ defmodule Caracola.AssertedIdentity do
   ## ===================================================================
   ## Internal
   ## ===================================================================
+
+  defp strip(req, name) do
+    if Message.header(req, name) == [], do: req, else: Message.remove_header(req, name)
+  end
 
   defp config(service) do
     case Malla.Service.get_config(service) do

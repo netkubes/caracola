@@ -61,7 +61,10 @@ defmodule Caracola.OverloadControl do
   @table :caracola_overload_control
 
   @schema NimbleOptions.new!(
-            start: [type: {:or, [:float, {:in, [nil]}]}, default: 0.8],
+            start: [
+              type: {:or, [{:in, [nil]}, {:custom, __MODULE__, :start_opt, []}]},
+              default: 0.8
+            ],
             validity: [type: :pos_integer, default: 500]
           )
 
@@ -209,11 +212,19 @@ defmodule Caracola.OverloadControl do
     end
   end
 
+  @doc false
+  # NimbleOptions calls this as start_opt(value) (`{:custom, mod, fun, []}`).
+  def start_opt(value) when is_float(value) and value > 0 and value < 1, do: {:ok, value}
+  def start_opt(_value), do: {:error, "must be a float greater than 0 and less than 1"}
+
   defp calls_loss(service) do
-    with start when is_float(start) <- config(service)[:start],
-         max when is_integer(max) <- Caracola.Call.config(service)[:max_calls] do
+    with start when is_float(start) and start > 0 and start < 1 <- config(service)[:start],
+         max when is_integer(max) and max > 0 <- Caracola.Call.config(service)[:max_calls] do
       ratio = Caracola.Call.count(service) / max
-      if ratio <= start, do: 0, else: min(100, round((ratio - start) / (1 - start) * 100))
+
+      if ratio <= start,
+        do: 0,
+        else: min(100, round((ratio - start) / (1 - start) * 100))
     else
       _ -> 0
     end
@@ -236,10 +247,19 @@ defmodule Caracola.OverloadControl do
     key = {:client, service, ip}
 
     case :ets.lookup(@table, key) do
-      [{_, _, _, current}] when current > seq -> :ok
-      _ -> :ets.insert(@table, {key, loss, now() + validity, seq})
+      [{_, _, _, current}] ->
+        if newer_seq?(seq, current), do: :ets.insert(@table, {key, loss, now() + validity, seq})
+
+      [] ->
+        :ets.insert(@table, {key, loss, now() + validity, seq})
     end
+
+    :ok
   end
+
+  # A counter that wrapped in the same second is newer, not older
+  defp newer_seq?({sec, n}, {sec, current}) when n < current, do: current - n > 50_000
+  defp newer_seq?(seq, current), do: seq > current
 
   # "seconds.counter"
   defp seq do

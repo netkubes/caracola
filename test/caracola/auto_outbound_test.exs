@@ -4,6 +4,7 @@ defmodule Caracola.AutoOutboundTest do
 
   alias Caracola.{Registrar, Transport, UACAutoOutbound, UACAutoRegister}
   alias Caracola.Test.{ObRegistrar, ObUA3}
+  alias Caracola.Test.Registrar, as: TestRegistrar
   alias Caracola.Transport.{Keepalive, Port, Stun}
 
   import Caracola.Test.Helpers
@@ -97,6 +98,29 @@ defmodule Caracola.AutoOutboundTest do
     Process.flag(:trap_exit, true)
     Process.exit(conn, :kill)
     assert_receive {:EXIT, ^pid, {:shutdown, :flow_failed}}
+  end
+
+  test "a success without outbound resets the failure count" do
+    on_exit(fn -> Registrar.clear(TestRegistrar) end)
+    rport = start_service(TestRegistrar, registrar: [min_time: 1])
+    bad = "<sip:127.0.0.1:1;transport=tcp>"
+
+    assert {:ok, false} = UACAutoOutbound.start_register(ObUA3, :fade, bad)
+    assert [{:fade, false, next, 1}] = UACAutoOutbound.get_registers(ObUA3)
+    assert next in 1..2
+
+    assert {:ok, true} =
+             UACAutoOutbound.start_register(
+               ObUA3,
+               :fade,
+               "<sip:127.0.0.1:#{rport};transport=tcp>"
+             )
+
+    assert [{:fade, true, _, 0}] = UACAutoOutbound.get_registers(ObUA3)
+
+    assert {:ok, false} = UACAutoOutbound.start_register(ObUA3, :fade, bad)
+    assert [{:fade, false, next, 1}] = UACAutoOutbound.get_registers(ObUA3)
+    assert next in 1..2
   end
 
   defp listener_pid(service) do

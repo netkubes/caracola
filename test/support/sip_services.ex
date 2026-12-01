@@ -71,19 +71,49 @@ defmodule Caracola.Test.Callbacks do
 
       defcb sip_invite(req, call) do
         case op(req) do
-          "busy" -> maybe_async(req, call, :busy)
-          "ok" -> maybe_async(req, call, {:ok, reply_opts(req, nil)})
-          "answer" -> maybe_async(req, call, {:ok, reply_opts(req, answer(call))})
-          "increment" -> maybe_async(req, call, {:ok, reply_opts(req, increment(req, call))})
-          "decline" -> maybe_async(req, call, :decline)
-          "notfound" -> maybe_async(req, call, :not_found)
-          "redirect" -> maybe_async(req, call, {:redirect_temporary, header(req, "x-redirect")})
-          "prov-busy" -> provisional(req, call, :ringing, :session_progress, :busy)
-          "rel-prov-busy" -> provisional(req, call, :rel_ringing, :rel_session_progress, :busy)
-          "pending" -> pending(req, call)
-          "rel-ringing" -> maybe_async(req, call, :rel_ringing)
-          "rel-prov-answer" <> _ = op -> rel_answer(op, req, call)
-          _ -> :cont
+          "busy" ->
+            maybe_async(req, call, :busy)
+
+          "ok" ->
+            maybe_async(req, call, {:ok, reply_opts(req, nil)})
+
+          "answer" ->
+            maybe_async(req, call, {:ok, reply_opts(req, answer(call))})
+
+          "increment" ->
+            maybe_async(req, call, {:ok, reply_opts(req, increment(req, call))})
+
+          "decline" ->
+            maybe_async(req, call, :decline)
+
+          "notfound" ->
+            maybe_async(req, call, :not_found)
+
+          "redirect" ->
+            maybe_async(req, call, {:redirect_temporary, header(req, "x-redirect")})
+
+          "prov-busy" ->
+            provisional(req, call, :ringing, :session_progress, :busy)
+
+          "rel-prov-busy" ->
+            provisional(req, call, :rel_ringing, :rel_session_progress, :busy)
+
+          "pending" ->
+            pending(req, call)
+
+          "rel-ringing" ->
+            maybe_async(req, call, :rel_ringing)
+
+          "rel-prov-answer" <> _ = op ->
+            rel_answer(op, req, call)
+
+          # The test answers (used to cross a CANCEL with the 200)
+          "hold" ->
+            notify(call, {:hold, req})
+            :noreply
+
+          _ ->
+            :cont
         end
       end
 
@@ -520,6 +550,9 @@ end
 
 for {name, plugins} <- [
       GruuRegistrar: [Caracola.Registrar, Caracola.Gruu],
+      GruuRegA: [Caracola.Registrar, Caracola.Gruu],
+      GruuRegB: [Caracola.Registrar, Caracola.Gruu],
+      GruuRegC: [Caracola.Registrar, Caracola.Gruu],
       GruuUA1: [Caracola.Gruu],
       GruuUA2: [Caracola.Gruu]
     ] do
@@ -553,6 +586,10 @@ for {name, from} <- [Repl1: "repl1", Repl2: "repl2", Repl3: "repl3"] do
 
     use Caracola.Test.Callbacks
     use Caracola.Test.ReferCallbacks
+
+    # The tests transfer and join as a third party (RFC 3891, RFC 3911)
+    defcb sip_replaces_authorize(_dialog, _req, _call), do: true
+    defcb sip_join_authorize(_dialog, _req, _call), do: true
   end
 end
 
@@ -758,6 +795,35 @@ defmodule Caracola.Test.B2B do
       name -> %{sdp | session: "#{name} #{from}"}
     end
   end
+
+  defcb sip_b2bua_update(event, bridge) do
+    send(bridge.service.get_config()[:test_pid], {:b2bua, event, bridge})
+    :ok
+  end
+end
+
+defmodule Caracola.Test.B2BTimer do
+  @moduledoc false
+  # B2B with session timers. The caller that does not ask for refresher=uac
+  # leaves this service as the refresher of leg A.
+  use Malla.Service,
+    plugins: [Caracola.B2BUA, Caracola.SessionTimers],
+    sip: [
+      listen: "sip:127.0.0.1:0",
+      from: "<sip:b2b@caracola>",
+      min_se: 1,
+      session_expires: 1800
+    ]
+
+  alias Caracola.Test.Helpers
+
+  defcb sip_invite(req, call) do
+    config = call.service.get_config()
+    uri = %{req.ruri | domain: "127.0.0.1", port: Helpers.port(config[:target])}
+    Caracola.B2BUA.bridge(req, uri, meta: :test)
+  end
+
+  defcb sip_b2bua_sdp(sdp, _from, _bridge), do: sdp
 
   defcb sip_b2bua_update(event, bridge) do
     send(bridge.service.get_config()[:test_pid], {:b2bua, event, bridge})

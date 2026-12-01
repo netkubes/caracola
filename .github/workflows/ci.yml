@@ -15,6 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Oldest version declared in mix.exs (~> 1.18). setup-beam has no
+          # precompiled Elixir 1.18 for OTP 28; 27 is the newest it installs.
+          - elixir: "1.18"
+            otp: "27"
           - elixir: "1.19"
             otp: "28"
           # The entry that also checks formatting, runs Credo and Dialyzer and builds the docs

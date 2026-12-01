@@ -2,8 +2,8 @@ defmodule Caracola.InfoPackages do
   @moduledoc """
   INFO packages (RFC 6086): the INFO requests of a dialog carry the
   package they belong to (`Info-Package`), and each side says in the
-  `Recv-Info` header of its INVITEs and their responses which packages it
-  accepts.
+  `Recv-Info` header of its INVITEs and of the responses from 101 to 299
+  which packages it accepts.
 
   ```
   defmodule MyUA do
@@ -24,8 +24,8 @@ defmodule Caracola.InfoPackages do
 
   The packages of `:info_packages` (the configuration of the plugin) are
   added to the `:info_packages` of the sip configuration, so the INVITEs
-  of the service and the 1xx and 2xx responses to them carry a
-  `Recv-Info` with them.
+  of the service and the responses from 101 to 299 carry a `Recv-Info`
+  with them.
 
   INFO requests with an `Info-Package` among them go to
   `sip_info_package(package, req, call)`, which returns a reply as

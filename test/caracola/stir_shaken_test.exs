@@ -128,6 +128,14 @@ defmodule Caracola.StirShakenTest do
     assert invite(uri, []) == 436
   end
 
+  test "one valid identity is enough", %{pki: pki} do
+    uri = start_uas(pki, trusted: pki.roots, enforce: :invalid)
+    stale = StirShaken.identity(ShakenUA1, @orig, [@dest], iat: System.os_time(:second) - 120)
+    valid = StirShaken.identity(ShakenUA1, @orig, [@dest])
+
+    assert invite(uri, nil, [{:add, "identity", stale}, {:add, "identity", valid}]) == 200
+  end
+
   test "identity is required with enforce: :all", %{pki: pki} do
     uri = start_uas(pki, trusted: pki.roots, enforce: :all)
     assert invite(uri, nil, []) == 428
@@ -180,6 +188,12 @@ defmodule Caracola.StirShakenTest do
 
     assert {:error, %NimbleOptions.ValidationError{}} =
              StirShaken.plugin_config(nil, stir_shaken: [attest: "D"])
+
+    assert {:error, :stir_shaken_enforce_without_trust} =
+             StirShaken.plugin_config(nil, stir_shaken: [verify: [enforce: :invalid]])
+
+    assert {:error, :stir_shaken_enforce_without_trust} =
+             StirShaken.plugin_config(nil, stir_shaken: [verify: [enforce: :all, trusted: []]])
   end
 
   defp private_key(pki) do

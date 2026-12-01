@@ -189,4 +189,48 @@ defmodule Caracola.RegistrarTest do
     # From another address
     assert {:ok, 401, []} = UAC.options(Server, uri, from: "<sip:client@caracola>")
   end
+
+  test "q of 0 is kept and ordered after higher preferences" do
+    uri = start_registrar()
+
+    assert {:ok, 200, []} =
+             UAC.register(Client, uri, contact: "<sip:half@127.0.0.1>;q=0.5", expires: 300)
+
+    assert {:ok, 200, []} =
+             UAC.register(Client, uri, contact: "<sip:zero@127.0.0.1>;q=0", expires: 300)
+
+    assert {:ok, 200, []} =
+             UAC.register(Client, uri, contact: "<sip:full@127.0.0.1>", expires: 300)
+
+    assert [
+             [%URI{user: "full"}],
+             [%URI{user: "half"}],
+             [%URI{user: "zero"}]
+           ] = Registrar.qfind(TestRegistrar, :sip, "client", "caracola")
+  end
+
+  test "simultaneous registers of the same aor both remain" do
+    uri = start_registrar()
+
+    tasks =
+      for i <- 1..8 do
+        Task.async(fn ->
+          UAC.register(Client, uri,
+            contact: "<sip:c#{i}@127.0.0.1:#{2000 + i}>",
+            expires: 300,
+            call_id: "reg-#{i}"
+          )
+        end)
+      end
+
+    assert Enum.all?(Task.await_many(tasks), &match?({:ok, 200, _}, &1))
+
+    users =
+      TestRegistrar
+      |> Registrar.find(:sip, "client", "caracola")
+      |> Enum.map(& &1.user)
+      |> Enum.sort()
+
+    assert users == for(i <- 1..8, do: "c#{i}")
+  end
 end

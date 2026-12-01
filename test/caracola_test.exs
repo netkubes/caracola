@@ -55,6 +55,11 @@ defmodule CaracolaTest do
       assert {:error, _} = Caracola.Config.validate(trans_timeout: 4)
       assert {:error, _} = Caracola.Config.validate(allow: [:invite])
       assert {:error, _} = Caracola.Config.validate(unknown: 1)
+      assert {:error, _} = Caracola.Config.validate(gruu_secret: "short")
+
+      secret = String.duplicate("k", 16)
+      assert {:ok, opts} = Caracola.Config.validate(gruu_secret: secret)
+      assert opts[:gruu_secret] == secret
     end
   end
 

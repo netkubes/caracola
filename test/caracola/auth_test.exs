@@ -3,7 +3,7 @@ defmodule Caracola.AuthTest do
   use ExUnit.Case, async: false
 
   alias Caracola.{Dialog, Digest, UAC}
-  alias Caracola.Test.{Client, Location, Server}
+  alias Caracola.Test.{Client, Location, Raw, Server}
   alias Caracola.Test.Proxy, as: TestProxy
 
   import Caracola.Test.Helpers
@@ -216,5 +216,54 @@ defmodule Caracola.AuthTest do
     assert UAC.ack(dia) == :ok
     assert_receive {Server, {:dialog, {:invite_status, :confirmed}}}
     assert {:ok, 200, []} = UAC.bye(dia, password: passwords)
+  end
+
+  test "ack of a 486 after a 407 carries proxy-authorization" do
+    start_service(Client)
+    {socket, port} = Raw.open!()
+
+    task =
+      Task.async(fn ->
+        UAC.invite(Client, "sip:127.0.0.1:#{port}", [
+          {:add, "x-op", "busy"},
+          password: {"proxy", "4321"}
+        ])
+      end)
+
+    {ip, remote, invite} = Raw.recv!(socket)
+    refute invite =~ "Proxy-Authorization"
+
+    Raw.send!(
+      socket,
+      ip,
+      remote,
+      Raw.response(invite, 407, "Proxy Authentication Required", [
+        ~s(Proxy-Authenticate: Digest realm="proxy", nonce="n-ack", algorithm=MD5, qop="auth")
+      ])
+    )
+
+    # A 407 is final, so it is acknowledged before the authenticated INVITE.
+    # That ACK belongs to the first INVITE and carries no credentials.
+    {ip, remote, authed} = read_method(socket, "INVITE")
+    assert authed =~ "Proxy-Authorization:"
+    assert authed =~ ~s(realm="proxy")
+
+    Raw.send!(socket, ip, remote, Raw.response(authed, 486, "Busy Here"))
+
+    {_, _, ack} = read_method(socket, "ACK")
+    assert ack =~ "ACK sip:"
+    assert ack =~ "Proxy-Authorization:"
+    assert ack =~ ~s(realm="proxy")
+    assert {:ok, 486, []} = Task.await(task)
+  end
+
+  defp read_method(socket, method) do
+    {ip, remote, packet} = Raw.recv!(socket, 2000)
+
+    if String.starts_with?(packet, method) do
+      {ip, remote, packet}
+    else
+      read_method(socket, method)
+    end
   end
 end

@@ -108,6 +108,15 @@ defmodule Caracola.OutboundTest do
     assert {:ok, 400, [reason_phrase: "Several 'reg-id' Options"]} =
              UAC.register(ObUA1, registrar, contact: contacts, get_meta: [:reason_phrase])
 
+    # One Via (we are the first hop) and reg-id without +sip.instance
+    assert {:ok, 400, [reason_phrase: "Missing Instance ID"]} =
+             UAC.register(ObUA1, registrar,
+               contact: "<sip:a@203.0.113.5>;reg-id=9",
+               get_meta: [:reason_phrase]
+             )
+
+    assert find() == []
+
     assert {:ok, 200, [{:contacts, [c1]}, {"require", ["outbound"]}]} =
              UAC.register(ObUA1, registrar, [
                :contact,

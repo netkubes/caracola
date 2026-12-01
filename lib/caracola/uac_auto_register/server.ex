@@ -70,6 +70,7 @@ defmodule Caracola.UACAutoRegister.Server do
       next: now(),
       ok: nil,
       service_route: [],
+      attempt: Util.uid(),
       ob: if(outbound?, do: %{reg_id: reg_id, fails: 0, keepalive: nil})
     }
 
@@ -126,14 +127,15 @@ defmodule Caracola.UACAutoRegister.Server do
     {:noreply, check(state)}
   end
 
-  def handle_info({:result, class, id, code, meta}, state) do
+  def handle_info({:result, class, id, attempt, code, meta}, state) do
     case get_in(state, [class, id]) do
-      nil ->
-        {:noreply, state}
-
-      item ->
+      # A newer start_register replaced this attempt
+      %{attempt: ^attempt} = item ->
         item = result(class, item, code, meta, state)
         {:noreply, put_in(state, [class, id], item)}
+
+      _ ->
+        {:noreply, state}
     end
   end
 
@@ -206,7 +208,7 @@ defmodule Caracola.UACAutoRegister.Server do
 
   defp send_item(class, item, service) do
     self = self()
-    meta = [:cseq_num, "retry-after", "service-route"]
+    meta = [:cseq_num, "retry-after", "service-route", :contacts]
 
     {extra, meta} =
       case item.ob do
@@ -229,7 +231,7 @@ defmodule Caracola.UACAutoRegister.Server do
           _ -> {500, [cseq_num: item.cseq]}
         end
 
-      send(self, {:result, class, item.id, code, meta})
+      send(self, {:result, class, item.id, item.attempt, code, meta})
     end)
 
     %{item | next: nil}
@@ -277,11 +279,35 @@ defmodule Caracola.UACAutoRegister.Server do
         _ -> nil
       end
 
+    granted = granted_expires(meta, item.interval)
+
     cond do
       retry -> retry
-      class == :reg and code < 300 -> max(1, min(div(item.interval * 9, 10), item.interval - 5))
+      class == :reg and code < 300 -> max(1, min(div(granted * 9, 10), granted - 5))
       true -> item.interval
     end
+  end
+
+  # The registrar grants the lifetime on the Contact expires parameter
+  defp granted_expires(meta, interval) do
+    contacts = Util.opt(meta, :contacts) || []
+
+    Enum.find_value(contacts, interval, fn
+      %Caracola.URI{} = uri ->
+        case Caracola.URI.get_ext_param(uri, "expires") do
+          {:ok, value} when is_binary(value) ->
+            case Integer.parse(value) do
+              {n, ""} when n > 0 -> n
+              _ -> nil
+            end
+
+          _ ->
+            nil
+        end
+
+      _ ->
+        nil
+    end)
   end
 
   # Outbound registrations: the flow of a successful one is kept alive (if
@@ -301,7 +327,7 @@ defmodule Caracola.UACAutoRegister.Server do
         _ -> nil
       end
 
-    {%{item | ob: %{ob | keepalive: keepalive}}, nil}
+    {%{item | ob: %{ob | keepalive: keepalive, fails: 0}}, nil}
   end
 
   defp outbound(%{ob: ob} = item, _code, _meta, state) do

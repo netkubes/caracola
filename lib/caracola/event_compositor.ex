@@ -89,16 +89,22 @@ defmodule Caracola.EventCompositor do
   """
   @spec request(Message.t()) :: Caracola.Reply.sipreply()
   def request(%Message{class: {:req, :publish}, service: service, ruri: ruri} = req) do
+    default = config(service)[:default_expires] || 60
+
+    # RFC 3903: the chosen expiration is never longer than the one requested.
+    # Expires 0 removes a publication; it is not stored as the default.
     expires =
       case req.expires do
-        expires when is_integer(expires) and expires > 0 -> expires
-        _ -> config(service)[:default_expires] || 60
+        0 -> 0
+        n when is_integer(n) and n > 0 -> n
+        _ -> default
       end
 
     aor = {ruri.scheme, ruri.user, ruri.domain}
 
     case Message.header(req, "sip-if-match") do
       [] when req.body == "" -> {:invalid_request, "No Body"}
+      [] when expires == 0 -> {:ok, [expires: 0]}
       [] -> put(req, aor, Util.uid(), expires, req.body)
       [tag] -> update(req, aor, tag, expires)
       _ -> :invalid_request

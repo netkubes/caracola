@@ -182,7 +182,8 @@ defmodule Caracola.Call.UAS do
     inv = Call.find_trans(call, :uas, transaction_id(req, :invite))
 
     cond do
-      inv == nil or not same_source?(inv.request, req) ->
+      # RFC 3261 §9.2 matches the INVITE transaction, not the source port.
+      inv == nil ->
         authorize(uas, call)
 
       inv.status == :invite_proceeding ->
@@ -190,8 +191,10 @@ defmodule Caracola.Call.UAS do
         Call.callback(call, :sip_cancel, [inv.request, req, call])
         cancel_invite(inv, call)
 
+      # The INVITE already has a final response. The CANCEL is answered
+      # 200 and that response is left as it is.
       true ->
-        do_reply(:no_transaction, uas, call)
+        do_reply(:ok, uas, call)
     end
   end
 
@@ -204,9 +207,6 @@ defmodule Caracola.Call.UAS do
     inv = %{inv | cancel: :cancelled}
     do_reply(:request_terminated, inv, Call.update(call, inv))
   end
-
-  defp same_source?(%Message{port: p1}, %Message{port: p2}),
-    do: p1.remote_ip == p2.remote_ip and p1.remote_port == p2.remote_port
 
   # sip_authorize is called first with an empty list, and only if it does
   # not accept the request the credentials are checked (calling

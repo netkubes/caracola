@@ -50,12 +50,14 @@ defmodule Caracola.StirShaken do
   Certificates are cached for `:cache_time` milliseconds. They are fetched
   over HTTPS by `sip_stir_shaken_fetch/2`, which services can implement to
   fetch them otherwise. Without `:trusted` certificates the chain is not
-  checked, which is only acceptable for tests.
+  checked, which is only acceptable for tests: `verify/2` still runs, but
+  `enforce` other than `false` is rejected when the service starts.
 
-  With `enforce: :invalid` (or `:all`), initial INVITEs are verified
-  before they are routed, and rejected if the verification fails (and, with
-  `:all`, if they have no Identity: 428). Otherwise, the application calls
-  `verify/2` and decides, for example, the `verstat` to pass on.
+  With `enforce: :invalid` (or `:all`) and at least one `:trusted`
+  certificate, initial INVITEs are verified before they are routed, and
+  rejected if the verification fails (and, with `:all`, if they have no
+  Identity: 428). Otherwise, the application calls `verify/2` and decides,
+  for example, the `verstat` to pass on.
 
   Numbers are compared in canonical form (RFC 8224 §8.3): the user part of
   SIP URIs (or the number of tel URIs) without `+` nor visual separators.
@@ -74,7 +76,8 @@ defmodule Caracola.StirShaken do
       * `:max_age` - maximum age of a PASSporT, in seconds (default 60).
       * `:cache_time` - milliseconds to cache certificates (default
         3600000).
-      * `:enforce` - `false` (default), `:invalid` or `:all`.
+      * `:enforce` - `false` (default), `:invalid` or `:all`. `:invalid` and
+        `:all` require at least one `:trusted` certificate.
   """
 
   use Malla.Plugin, plugin_deps: [Caracola]
@@ -196,10 +199,25 @@ defmodule Caracola.StirShaken do
   """
   @spec verify(module(), Message.t()) :: {:ok, verified()} | {:error, error()}
   def verify(service, %Message{} = req) do
+    # RFC 8224 allows several Identity headers. One valid header is enough.
+    case Message.header(req, "identity") do
+      [] ->
+        {:error, :no_identity}
+
+      values ->
+        Enum.reduce_while(values, {:error, :invalid_identity_header}, fn value, _error ->
+          case verify_identity(service, req, value) do
+            {:ok, verified} -> {:halt, {:ok, verified}}
+            {:error, reason} -> {:cont, {:error, reason}}
+          end
+        end)
+    end
+  end
+
+  defp verify_identity(service, req, value) do
     config = Keyword.get(config(service), :verify, [])
 
-    with {:ok, value} <- identity_header(req),
-         {:ok, token, info} <- parse_identity(value),
+    with {:ok, token, info} <- parse_identity(value),
          {:ok, passport} <- decode(token),
          {:ok, x5u} <- x5u(passport, info),
          :ok <- check_fresh(passport.claims, config[:max_age]),
@@ -263,7 +281,8 @@ defmodule Caracola.StirShaken do
     with {:ok, opts} <- NimbleOptions.validate(Keyword.get(config, :stir_shaken, []), @schema),
          {:ok, verify} <- NimbleOptions.validate(opts[:verify], @verify_schema),
          {:ok, key} <- private_key(opts[:key]),
-         {:ok, trusted} <- trusted(verify[:trusted]) do
+         {:ok, trusted} <- trusted(verify[:trusted]),
+         :ok <- enforce_trust(verify[:enforce], trusted) do
       verify = Keyword.put(verify, :trusted, trusted)
       opts = opts |> Keyword.put(:key, key) |> Keyword.put(:verify, verify)
       {:ok, Keyword.put(config, :stir_shaken, opts)}
@@ -316,6 +335,11 @@ defmodule Caracola.StirShaken do
     _ -> {:error, :invalid_stir_shaken_key}
   end
 
+  defp enforce_trust(enforce, []) when enforce in [:invalid, :all],
+    do: {:error, :stir_shaken_enforce_without_trust}
+
+  defp enforce_trust(_enforce, _trusted), do: :ok
+
   defp trusted(pems) do
     ders = for pem <- pems, {:Certificate, der, _} <- :public_key.pem_decode(pem), do: der
     if length(ders) >= length(pems), do: {:ok, ders}, else: {:error, :invalid_trusted_cert}
@@ -338,13 +362,6 @@ defmodule Caracola.StirShaken do
   defp tn(%URI{scheme: :tel, domain: number}), do: canonical(number)
   defp tn(%URI{user: user}), do: canonical(user)
   defp tn(_), do: nil
-
-  defp identity_header(req) do
-    case Message.header(req, "identity") do
-      [value | _] -> {:ok, value}
-      [] -> {:error, :no_identity}
-    end
-  end
 
   # "token;info=<url>;alg=ES256;ppt=shaken"
   defp parse_identity(value) do

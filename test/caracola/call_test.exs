@@ -3,7 +3,7 @@ defmodule Caracola.CallTest do
   use ExUnit.Case, async: false
 
   alias Caracola.{Call, Dialog, Message, UAC}
-  alias Caracola.Test.{Client, Server}
+  alias Caracola.Test.{Client, FailoverDNS, Raw, Server}
 
   import Caracola.Test.Helpers
 
@@ -290,5 +290,219 @@ defmodule Caracola.CallTest do
     check_call(Server, call_id, 4000)
     assert_receive {Server, {:dialog, {:invite_status, {:stop, :timeout}}}}
     eventually(fn -> Call.find(Server, call_id) == nil end)
+  end
+
+  test "cancel from another source port" do
+    port = start()
+    {invite, _} = Raw.open!()
+    {cancel, _} = Raw.open!()
+    call_id = "cancel-port-#{System.unique_integer([:positive])}"
+
+    Raw.send!(
+      invite,
+      {127, 0, 0, 1},
+      port,
+      invite_packet(port, call_id, ["X-Op: busy", "X-Prov: true", "X-Sleep: 2000"])
+    )
+
+    assert provisional(invite) =~ "SIP/2.0 180"
+
+    Raw.send!(
+      cancel,
+      {127, 0, 0, 1},
+      port,
+      Raw.request("CANCEL", "sip:127.0.0.1:#{port}", [
+        "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK#{call_id};rport",
+        "From: <sip:a@a>;tag=from1",
+        "To: <sip:b@b>",
+        "Call-ID: #{call_id}",
+        "CSeq: 1 CANCEL",
+        "Max-Forwards: 70"
+      ])
+    )
+
+    assert final(cancel) =~ "SIP/2.0 200"
+    assert final(invite) =~ "SIP/2.0 487"
+    assert_receive {Server, {:cancel, ^call_id}}
+  end
+
+  test "cancel after a final response does not change it" do
+    port = start()
+    {socket, _} = Raw.open!()
+    call_id = "cancel-200-#{System.unique_integer([:positive])}"
+
+    Raw.send!(
+      socket,
+      {127, 0, 0, 1},
+      port,
+      invite_packet(port, call_id, ["X-Op: ok"])
+    )
+
+    assert final(socket) =~ "SIP/2.0 200"
+
+    Raw.send!(
+      socket,
+      {127, 0, 0, 1},
+      port,
+      Raw.request("CANCEL", "sip:127.0.0.1:#{port}", [
+        "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK#{call_id};rport",
+        "From: <sip:a@a>;tag=from1",
+        "To: <sip:b@b>",
+        "Call-ID: #{call_id}",
+        "CSeq: 1 CANCEL",
+        "Max-Forwards: 70"
+      ])
+    )
+
+    assert final(socket) =~ "SIP/2.0 200"
+    refute_receive {Server, {:cancel, ^call_id}}, 100
+  end
+
+  test "options star" do
+    port = start()
+    {socket, _} = Raw.open!()
+    call_id = "star-#{System.unique_integer([:positive])}"
+
+    Raw.send!(
+      socket,
+      {127, 0, 0, 1},
+      port,
+      Raw.request("OPTIONS", "*", [
+        "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK#{call_id};rport",
+        "From: <sip:a@a>;tag=1",
+        "To: <sip:b@b>",
+        "Call-ID: #{call_id}",
+        "CSeq: 1 OPTIONS",
+        "Max-Forwards: 70"
+      ])
+    )
+
+    assert final(socket) =~ "SIP/2.0 200"
+    assert_receive {Server, {:options, %Message{ruri: %{domain: "*"}}}}
+  end
+
+  test "a response via without a branch does not crash the uac" do
+    start([], timer_t1: 20)
+    {socket, port} = Raw.open!()
+    parent = self()
+
+    spawn(fn ->
+      {ip, remote, packet} = Raw.recv!(socket)
+      via = Regex.replace(~r/;branch=[^;\r]*/, Raw.headers(packet)["via"], "")
+
+      Raw.send!(
+        socket,
+        ip,
+        remote,
+        Raw.response(packet, 200, "OK")
+        |> String.replace(~r/Via: .*/, "Via: #{via}")
+      )
+
+      send(parent, :answered)
+    end)
+
+    assert {:ok, 408, _} = UAC.options(Client, "sip:127.0.0.1:#{port}")
+    assert_receive :answered
+    assert {:ok, 200, []} = UAC.options(Client, "sip:127.0.0.1:#{port(Server)}")
+  end
+
+  test "strict route moves the request uri to the end" do
+    start([], timer_t1: 50)
+    {socket, sport} = Raw.open!()
+    parent = self()
+
+    spawn(fn ->
+      {ip, remote, packet} = Raw.recv!(socket)
+      send(parent, {:sent, packet})
+      Raw.send!(socket, ip, remote, Raw.response(packet, 200, "OK"))
+    end)
+
+    assert {:ok, 200, []} =
+             UAC.options(Client, "sip:user@final.example", route: "<sip:127.0.0.1:#{sport}>")
+
+    assert_receive {:sent, packet}
+    assert packet =~ "OPTIONS sip:127.0.0.1:#{sport} SIP/2.0"
+    refute String.starts_with?(packet, "OPTIONS sip:user@final.example")
+    assert packet =~ "Route:"
+    assert packet =~ "sip:user@final.example"
+  end
+
+  test "503 from the first srv target uses the next" do
+    start()
+    {first, port1} = Raw.open!()
+    {second, port2} = Raw.open!()
+    host = FailoverDNS.install([port1, port2])
+    on_exit(fn -> FailoverDNS.erase(host) end)
+    Raw.answer(first, :first, 503, "Service Unavailable", self())
+    Raw.answer(second, :second, 200, "OK", self())
+
+    assert {:ok, 200, []} =
+             UAC.options(Client, "<sip:#{host};transport=udp>",
+               resolver: FailoverDNS,
+               cache: false
+             )
+
+    assert_received {:peer, :first, "OPTIONS" <> _}
+    assert_received {:peer, :second, "OPTIONS" <> _}
+  end
+
+  test "invite 503 is acked before the next srv target" do
+    start()
+    {first, port1} = Raw.open!()
+    {second, port2} = Raw.open!()
+    host = FailoverDNS.install([port1, port2])
+    on_exit(fn -> FailoverDNS.erase(host) end)
+    Raw.answer(first, :first, 503, "Service Unavailable", self())
+    Raw.answer(second, :second, 200, "OK", self(), ["Contact: <sip:b@127.0.0.1:#{port2}>"])
+
+    assert {:ok, 200, _} =
+             UAC.invite(Client, "<sip:#{host};transport=udp>",
+               resolver: FailoverDNS,
+               cache: false
+             )
+
+    assert_received {:peer, :first, "INVITE" <> _}
+    assert_received {:peer, :first, "ACK" <> _}
+    assert_received {:peer, :second, "INVITE" <> _}
+  end
+
+  test "no answer from the first srv target uses the next" do
+    start([], timer_t1: 20)
+    {first, port1} = Raw.open!()
+    {second, port2} = Raw.open!()
+    host = FailoverDNS.install([port1, port2])
+    on_exit(fn -> FailoverDNS.erase(host) end)
+    Raw.answer(second, :second, 200, "OK", self())
+
+    assert {:ok, 200, []} =
+             UAC.options(Client, "<sip:#{host};transport=udp>",
+               resolver: FailoverDNS,
+               cache: false
+             )
+
+    assert_received {:peer, :second, "OPTIONS" <> _}
+    assert {:ok, {_, _, "OPTIONS" <> _}} = :gen_udp.recv(first, 0, 100)
+  end
+
+  defp invite_packet(port, call_id, extra) do
+    Raw.request("INVITE", "sip:127.0.0.1:#{port}", [
+      "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK#{call_id};rport",
+      "From: <sip:a@a>;tag=from1",
+      "To: <sip:b@b>",
+      "Call-ID: #{call_id}",
+      "CSeq: 1 INVITE",
+      "Max-Forwards: 70",
+      "Contact: <sip:a@127.0.0.1>"
+      | extra
+    ])
+  end
+
+  defp final(socket), do: read_until(socket, &(not String.contains?(&1, "SIP/2.0 1")))
+
+  defp provisional(socket), do: read_until(socket, &String.contains?(&1, "SIP/2.0 180"))
+
+  defp read_until(socket, fun) do
+    {_, _, packet} = Raw.recv!(socket)
+    if fun.(packet), do: packet, else: read_until(socket, fun)
   end
 end

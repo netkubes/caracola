@@ -3,7 +3,7 @@ defmodule Caracola.ProxyTest do
   use ExUnit.Case, async: false
 
   alias Caracola.{Call, Dialog, Message, UAC, URI}
-  alias Caracola.Test.{Client, Location, Server}
+  alias Caracola.Test.{Client, Location, Raw, Server}
   alias Caracola.Test.Proxy, as: TestProxy
 
   import Caracola.Test.Helpers
@@ -172,6 +172,26 @@ defmodule Caracola.ProxyTest do
         assert {:ok, 200, []} = UAC.bye(dib)
         assert_receive {Client, {:bye, %Message{vias: [_, _]}}}
         assert_receive {Client, {:dialog, {:invite_status, {:stop, :callee_bye}}}}
+      end
+
+      test "a missing max-forwards is forwarded as 70", %{proxy_port: pport} do
+        {socket, _} = Raw.open!()
+        call_id = "nomf-#{unquote(mode)}-#{System.unique_integer([:positive])}"
+
+        Raw.send!(
+          socket,
+          {127, 0, 0, 1},
+          pport,
+          Raw.request("OPTIONS", "sip:server@nksip", [
+            "Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK#{call_id};rport",
+            "From: <sip:a@a>;tag=1",
+            "To: <sip:server@nksip>",
+            "Call-ID: #{call_id}",
+            "CSeq: 1 OPTIONS"
+          ])
+        )
+
+        assert_receive {Server, {:options, %Message{max_forwards: 70}}}
       end
     end
   end

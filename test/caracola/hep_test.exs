@@ -25,6 +25,9 @@ defmodule Caracola.HEPTest do
     assert len == byte_size(bin)
     assert HEP.decode(bin) == {:ok, packet}
     assert HEP.decode("HEP3") == :error
+
+    # The length field is 16 bits. A payload that does not fit is dropped.
+    assert HEP.encode(%{packet | payload: String.duplicate("x", 70_000)}) == :error
   end
 
   test "messages are captured" do

@@ -194,8 +194,12 @@ defmodule Caracola.Call.SessionTimer do
       {:ok, ^se, _} ->
         req
 
-      _ ->
-        {:ok, req} = Message.update_header(req, :replace, "session-expires", se)
+      parsed ->
+        refresher = if match?({:ok, _, _}, parsed), do: elem(parsed, 2)
+
+        {:ok, req} =
+          Message.update_header(req, :replace, "session-expires", header(se, refresher))
+
         req
     end
   end
@@ -233,6 +237,8 @@ defmodule Caracola.Call.SessionTimer do
   def role(class, %Message{} = req, %Message{} = resp) do
     case {parse(resp), parse(req)} do
       {{:ok, se, refresher}, _} when refresher != nil -> party(class, se, refresher)
+      # RFC 4028: a 2xx Session-Expires without refresher makes the UAC refresh
+      {{:ok, se, nil}, _} -> party(class, se, :uac)
       {_, {:ok, se, refresher}} when refresher != nil -> party(class, se, refresher)
       _ -> :none
     end

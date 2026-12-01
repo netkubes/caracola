@@ -147,27 +147,77 @@ defmodule Caracola.Registrar do
     config = config(service)
 
     if to.scheme in [:sip, :sips] do
-      {outbound, req} = outbound(req)
-      gruu = Gruu.enabled?(Caracola.Call.config(service)) and "gruu" in req.supported
-      process(req, Keyword.merge(config, outbound: outbound, gruu: gruu))
-      regs = get_info(service, aor(to))
+      with_aor(service, aor(to), fn ->
+        {outbound, req} = outbound(req)
+        gruu = Gruu.enabled?(Caracola.Call.config(service)) and "gruu" in req.supported
+        process(req, Keyword.merge(config, outbound: outbound, gruu: gruu))
+        regs = get_info(service, aor(to))
 
-      # The registrations use outbound (RFC 5626 §6)
-      require =
-        if outbound == true and Enum.any?(regs, &match?({:ob, _, _}, &1.index)),
-          do: [require: "outbound"],
-          else: []
+        # The registrations use outbound (RFC 5626 §6)
+        require =
+          if outbound == true and Enum.any?(regs, &match?({:ob, _, _}, &1.index)),
+            do: [require: "outbound"],
+            else: []
 
-      service_route = for route <- config[:service_route], do: {:add, "service-route", route}
+        service_route = for route <- config[:service_route], do: {:add, "service-route", route}
 
-      {:ok,
-       [:date, :allow, :supported, contact: Enum.map(regs, & &1.contact)] ++
-         require ++ service_route}
+        {:ok,
+         [:date, :allow, :supported, contact: Enum.map(regs, & &1.contact)] ++
+           require ++ service_route}
+      end)
     else
       :unsupported_uri_scheme
     end
   catch
     {:reply, reply} -> reply
+  end
+
+  # One registration of an AOR at a time. Two Call-IDs would otherwise
+  # read the same contacts and the later write would drop the earlier one.
+  defp with_aor(service, aor, fun) do
+    key = {service, aor}
+
+    if lock_aor(key, 2_000) do
+      try do
+        fun.()
+      after
+        :ets.delete(:caracola_registrar_locks, key)
+      end
+    else
+      :internal_error
+    end
+  end
+
+  defp lock_aor(_key, left) when left <= 0, do: false
+
+  defp lock_aor(key, left) do
+    case :ets.whereis(:caracola_registrar_locks) do
+      :undefined ->
+        try do
+          :ets.new(:caracola_registrar_locks, [:named_table, :public, :set])
+        catch
+          :error, :badarg -> :ok
+        end
+
+      _tid ->
+        :ok
+    end
+
+    case :ets.lookup(:caracola_registrar_locks, key) do
+      [{^key, pid}] ->
+        if Process.alive?(pid) do
+          Process.sleep(1)
+          lock_aor(key, left - 1)
+        else
+          :ets.delete(:caracola_registrar_locks, key)
+          lock_aor(key, left)
+        end
+
+      [] ->
+        if :ets.insert_new(:caracola_registrar_locks, {key, self()}),
+          do: true,
+          else: lock_aor(key, left)
+    end
   end
 
   # Outbound support: :none, or if the first hop supports it
@@ -237,7 +287,7 @@ defmodule Caracola.Registrar do
     if {contact.scheme, contact.user, contact.domain} == aor,
       do: throw({:reply, {:forbidden, "Invalid Contact"}})
 
-    if times.gruu, do: Gruu.check_contact(contact, aor)
+    if times.gruu, do: Gruu.check_contact(contact, aor, req.service)
     expires = expires(contact, times)
     index = index(contact, times.outbound)
     {cseq, _} = req.cseq
@@ -280,18 +330,26 @@ defmodule Caracola.Registrar do
 
     cond do
       expires == 0 -> 0
-      expires < 3600 and expires < min -> throw({:reply, {:interval_too_brief, min}})
+      expires < min -> throw({:reply, {:interval_too_brief, min}})
       expires > max -> max
       true -> expires
     end
   end
 
+  # q is a preference, 0 included. Values above 1 are accepted. A missing q
+  # means 1.0. Anything else is a 400.
   defp q(contact) do
-    with {:ok, value} when is_binary(value) <- URI.get_ext_param(contact, "q"),
-         {q, ""} when q > 0 <- Float.parse(value) do
-      q
-    else
-      _ -> 1.0
+    case URI.get_ext_param(contact, "q") do
+      :error -> 1.0
+      {:ok, value} when is_binary(value) -> parse_q(value)
+      _ -> throw({:reply, :invalid_request})
+    end
+  end
+
+  defp parse_q(value) do
+    case Float.parse(String.trim(value)) do
+      {q, ""} when q >= 0 -> q
+      _ -> throw({:reply, :invalid_request})
     end
   end
 
@@ -337,8 +395,16 @@ defmodule Caracola.Registrar do
         if outbound == false, do: throw({:reply, :first_hop_lacks_outbound})
 
         case URI.get_ext_param(uri, "+sip.instance") do
-          {:ok, instance} when is_binary(instance) -> {:ob, Util.hash(instance), reg_id}
-          _ -> index(uri)
+          {:ok, instance} when is_binary(instance) ->
+            {:ob, Util.hash(instance), reg_id}
+
+          # RFC 5626 §6: reg-id without +sip.instance is a 400 when the
+          # first hop supports outbound
+          _ when outbound == true ->
+            throw({:reply, {:invalid_request, "Missing Instance ID"}})
+
+          _ ->
+            index(uri)
         end
 
       _ ->

@@ -189,25 +189,40 @@ defmodule Caracola.Digest do
   @doc """
   Calculates the digest `response` value.
 
-  Without `:qop` the RFC 2069 form is used. With `qop: :auth`, the `:cnonce`
-  and `:nc` (as sent on the wire, eight hex digits) options are required.
-  The `:algorithm` option is `:md5` by default.
+  Without `:qop` the RFC 2069 form is used. With `qop: :auth` or
+  `qop: :auth_int`, the `:cnonce` and `:nc` (as sent on the wire, eight hex
+  digits) options are required. `:auth_int` hashes the body (`:body`, empty
+  by default) into HA2 (RFC 2617). The `:algorithm` option is `:md5` by
+  default.
   """
   @spec response(Message.method(), String.t(), String.t(), String.t(), keyword()) :: String.t()
   def response(method, uri, ha1, nonce, opts \\ []) do
     algorithm = Keyword.get(opts, :algorithm, :md5)
-    ha2 = hex(algorithm, [method_name(method), ?:, uri])
+    qop = Keyword.get(opts, :qop)
 
-    case Keyword.get(opts, :qop) do
+    ha2 =
+      case qop do
+        :auth_int ->
+          body = Keyword.get(opts, :body, "")
+          hex(algorithm, [method_name(method), ?:, uri, ?:, hex(algorithm, body)])
+
+        _ ->
+          hex(algorithm, [method_name(method), ?:, uri])
+      end
+
+    case qop do
       nil ->
         hex(algorithm, [ha1, ?:, nonce, ?:, ha2])
 
-      :auth ->
+      qop when qop in [:auth, :auth_int] ->
         cnonce = Keyword.fetch!(opts, :cnonce)
         nc = Keyword.fetch!(opts, :nc)
-        hex(algorithm, [ha1, ?:, nonce, ?:, nc, ?:, cnonce, ":auth:", ha2])
+        hex(algorithm, [ha1, ?:, nonce, ?:, nc, ?:, cnonce, ?:, qop_name(qop), ?:, ha2])
     end
   end
+
+  defp qop_name(:auth), do: "auth"
+  defp qop_name(:auth_int), do: "auth-int"
 
   @doc """
   The strongest algorithm first (RFC 8760 §2.4).

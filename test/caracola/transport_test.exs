@@ -259,7 +259,12 @@ defmodule Caracola.TransportTest do
       assert_receive {:sip, _, %Message{call_id: "f2", body: "body"}}
       assert_receive {:sip, _, %Message{call_id: "f3", body: "abc"}}
 
-      # RFC 5626 ping and pong
+      # RFC 5626 ping and pong. A ping split across reads is still one ping.
+      :ok = :gen_tcp.send(socket, "\r\n")
+      Process.sleep(10)
+      :ok = :gen_tcp.send(socket, "\r\n")
+      assert {:ok, "\r\n"} = :gen_tcp.recv(socket, 0, 1000)
+
       :ok = :gen_tcp.send(socket, "\r\n\r\n")
       assert {:ok, "\r\n"} = :gen_tcp.recv(socket, 0, 1000)
       :ok = :gen_tcp.send(socket, "\r\n")

@@ -68,6 +68,8 @@ defmodule Caracola.Interop.FsUA do
 
       alias Caracola.{Dialog, SDP}
 
+      defcb sip_replaces_authorize(_dialog, _req, _call), do: true
+
       defcb sip_invite(req, call) do
         config = call.service.get_config()
         notify(call, {:invite, req.from.user})

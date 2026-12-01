@@ -62,8 +62,8 @@ defcb sip_authorize(auth_list, req, _call) do
 end
 ```
 
-Nonces are valid for `:nonce_timeout` seconds (30 by default) and tied to
-the address of the client.
+Nonces are valid for `:nonce_timeout` seconds (30 by default). Each one is
+tied to the Call-ID that issued it and to the address of the client.
 
 ## As client
 

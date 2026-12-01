@@ -88,8 +88,10 @@ after timer C (three minutes by default, `:timer_c`), and other requests
 with a 408 after 64·T1 (32 seconds by default).
 
 As a safety net, every call removes the transactions older than twice
-`:trans_timeout` (15 minutes by default) and the dialogs without activity
-for twice `:dialog_timeout`.
+`:trans_timeout` (30 minutes by default; `:trans_timeout` is 900 seconds)
+and the dialogs without activity for twice `:dialog_timeout` (60 minutes
+by default; `:dialog_timeout` is 1800 seconds). A dialog is ended earlier,
+at `:dialog_timeout`, with a BYE.
 
 ## Reading requests
 

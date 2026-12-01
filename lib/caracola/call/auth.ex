@@ -22,7 +22,12 @@ defmodule Caracola.Call.Auth do
   def challenges(%Message{} = req, realm, %Call{} = call) do
     nonce = Util.uid()
     expires = System.monotonic_time(:second) + (call.config[:nonce_timeout] || 30)
-    :ets.insert(@nonces, {{call.service, call.call_id, nonce}, remote_ip(req), expires})
+
+    :ets.insert(
+      @nonces,
+      {{call.service, call.call_id, nonce}, remote_ip(req), expires, empty_seen()}
+    )
+
     opaque = Util.hash(call.service)
 
     for algorithm <- Digest.by_strength(algorithms(call)),
@@ -78,20 +83,80 @@ defmodule Caracola.Call.Auth do
   end
 
   # The nonce must have been sent by us, in this call, to the same address
-  # (except for ACK, which can come from another one), and not be expired
+  # (except for ACK, which can come from another one), and not be expired.
+  # With qop, nc must increase. One ACK may reuse the nc of the INVITE,
+  # because the non-2xx ACK copies that Authorization header. The nonce is
+  # not deleted: the ACK still has to authenticate.
   defp verify(params, pass, %Message{class: {:req, method}} = req, call) do
     key = {call.service, call.call_id, Map.get(params, :nonce)}
     now = System.monotonic_time(:second)
     remote = remote_ip(req)
 
     case :ets.lookup(@nonces, key) do
-      [{_, ip, expires}] when expires >= now and (method == :ack or ip == remote) ->
-        Digest.verify(params, method, pass, algorithms(call))
+      [{^key, ip, expires, seen}] when expires >= now and (method == :ack or ip == remote) ->
+        case accept_nonce(seen, params, method) do
+          {:ok, seen} ->
+            result = digest_result(params, method, pass, call)
+            if result == true, do: :ets.insert(@nonces, {key, ip, expires, seen})
+            result
+
+          :replay ->
+            :invalid
+        end
 
       _ ->
         :invalid
     end
   end
+
+  defp empty_seen, do: %{nc: 0, methods: MapSet.new(), ack: false}
+
+  # A non-2xx ACK copies the INVITE Authorization, whose hash was computed
+  # for INVITE. Accept either method.
+  defp digest_result(params, :ack, pass, call) do
+    algorithms = algorithms(call)
+
+    case Digest.verify(params, :ack, pass, algorithms) do
+      true -> true
+      _ -> Digest.verify(params, :invite, pass, algorithms)
+    end
+  end
+
+  defp digest_result(params, method, pass, call),
+    do: Digest.verify(params, method, pass, algorithms(call))
+
+  defp accept_nonce(seen, params, method) do
+    if qop?(params) do
+      case nc_value(Map.get(params, :nc)) do
+        nc when is_integer(nc) and nc > seen.nc ->
+          {:ok, %{seen | nc: nc, methods: MapSet.put(seen.methods, method)}}
+
+        nc when is_integer(nc) and nc == seen.nc and method == :ack and not seen.ack ->
+          {:ok, %{seen | ack: true}}
+
+        _ ->
+          :replay
+      end
+    else
+      if MapSet.member?(seen.methods, method),
+        do: :replay,
+        else: {:ok, %{seen | methods: MapSet.put(seen.methods, method)}}
+    end
+  end
+
+  defp qop?(%{qop: qop}) when is_list(qop), do: :auth in qop or :auth_int in qop
+  defp qop?(_), do: false
+
+  defp nc_value(nc) when is_integer(nc) and nc > 0, do: nc
+
+  defp nc_value(nc) when is_binary(nc) do
+    case Integer.parse(nc, 16) do
+      {n, ""} when n > 0 -> n
+      _ -> :error
+    end
+  end
+
+  defp nc_value(_), do: :error
 
   @doc false
   # Remembers the origin of a message as authorized for its dialog
@@ -222,7 +287,7 @@ defmodule Caracola.Call.Auth.Nonces do
   @impl true
   def handle_info(:sweep, state) do
     now = System.monotonic_time(:second)
-    :ets.select_delete(@nonces, [{{:_, :_, :"$1"}, [{:<, :"$1", now}], [true]}])
+    :ets.select_delete(@nonces, [{{:_, :_, :"$1", :_}, [{:<, :"$1", now}], [true]}])
     Process.send_after(self(), :sweep, @sweep)
     {:noreply, state}
   end

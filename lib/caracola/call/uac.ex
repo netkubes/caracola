@@ -86,8 +86,15 @@ defmodule Caracola.Call.UAC do
 
   defp send_request(%Trans{request: req, opts: opts} = uac, call) do
     with :ok <- pre_dialog(uac, call),
-         {:ok, req} <- Transp.send_request(req, opts, call.config) do
-      uac = %{uac | request: req, transport: req.port.transport, trans_id: transaction_id(req)}
+         {:ok, req, rest} <- Transp.send_request_with_targets(req, opts, call.config) do
+      uac = %{
+        uac
+        | request: req,
+          transport: req.port.transport,
+          trans_id: transaction_id(req),
+          next_targets: rest
+      }
+
       call = if dialog?(uac), do: DialogUAC.request(req, call), else: call
       call = if new_subscription?(uac), do: Event.create_prov_event(req, call), else: call
       sent(uac, call)
@@ -138,8 +145,10 @@ defmodule Caracola.Call.UAC do
   @doc false
   # Client transaction id (RFC 3261 §17.1.3)
   def transaction_id(%Message{cseq: {_, method}, vias: [via | _]}) do
-    {:ok, branch} = Via.get_param(via, "branch")
-    :erlang.phash2({method, branch})
+    case Via.get_param(via, "branch") do
+      {:ok, branch} -> :erlang.phash2({method, branch})
+      :error -> nil
+    end
   end
 
   def transaction_id(%Message{}), do: nil
@@ -211,7 +220,30 @@ defmodule Caracola.Call.UAC do
     end
   end
 
-  defp do_response(resp, uac, call) do
+  defp do_response(
+         %Message{class: {:resp, 503, _}} = resp,
+         %Trans{next_targets: [_ | _]} = uac,
+         call
+       ) do
+    # Another target is left (RFC 3263). The caller is told only when one
+    # accepts the request or none remain. An INVITE 503 is ACKed first.
+    uac =
+      if uac.method == :invite do
+        send_ack(uac, resp)
+        %{uac | opts: [:failover_acked | uac.opts]}
+      else
+        uac
+      end
+
+    case take_next(uac, call) do
+      {:ok, next} -> sent(next, call)
+      :exhausted -> apply_response(resp, %{uac | next_targets: []}, call)
+    end
+  end
+
+  defp do_response(resp, uac, call), do: apply_response(resp, uac, call)
+
+  defp apply_response(resp, uac, call) do
     resp =
       if match?({:fork, _}, uac.from) and SessionTimer.enabled?(call.config),
         do: SessionTimer.proxy_response(uac.request, resp),
@@ -292,7 +324,7 @@ defmodule Caracola.Call.UAC do
       |> Timers.timeout(:cancel, call)
       |> Timers.expire(:cancel)
 
-    send_ack(uac, resp)
+    unless :failover_acked in uac.opts, do: send_ack(uac, resp)
 
     uac =
       if uac.transport == :udp,
@@ -597,8 +629,15 @@ defmodule Caracola.Call.UAC do
     end
   end
 
+  def timer(:timer_b, %Trans{next_targets: [_ | _]} = uac, call),
+    do: failover_timer(uac, {:timeout, "Timer B Timeout"}, call)
+
   def timer(:timer_b, uac, call), do: local_response(uac, {:timeout, "Timer B Timeout"}, call)
   def timer(:timer_c, uac, call), do: local_response(uac, {:timeout, "Timer C Timeout"}, call)
+
+  def timer(:timer_f, %Trans{next_targets: [_ | _]} = uac, call),
+    do: failover_timer(uac, {:timeout, "Timer F Timeout"}, call)
+
   def timer(:timer_f, uac, call), do: local_response(uac, {:timeout, "Timer F Timeout"}, call)
 
   def timer(tag, uac, call) when tag in [:timer_d, :timer_k, :timer_m],
@@ -616,5 +655,43 @@ defmodule Caracola.Call.UAC do
   defp local_response(%Trans{request: req}, sipreply, call) do
     {resp, _} = Reply.make!(%{req | port: nil}, sipreply, call.config)
     response(resp, call)
+  end
+
+  defp failover_timer(uac, sipreply, call) do
+    case take_next(uac, call) do
+      {:ok, next} -> sent(next, call)
+      :exhausted -> local_response(%{uac | next_targets: []}, sipreply, call)
+    end
+  end
+
+  # Tries the remaining targets. Send failures skip to the next one. The
+  # returned transaction has a new Via branch and the timers cancelled.
+  defp take_next(%Trans{next_targets: []}, _call), do: :exhausted
+
+  defp take_next(%Trans{next_targets: [target | rest]} = uac, call) do
+    uac =
+      uac
+      |> Timers.timeout(:cancel, call)
+      |> Timers.retrans(:cancel, call)
+      |> Timers.expire(:cancel)
+
+    case Transp.send_to_target(uac.request, target, uac.opts, call.config) do
+      {:ok, req, more} ->
+        {:ok,
+         %{
+           uac
+           | request: req,
+             transport: req.port.transport,
+             trans_id: transaction_id(req),
+             next_targets: more ++ rest,
+             next_retrans: nil,
+             code: 0,
+             response: nil,
+             status: if(uac.method == :invite, do: :invite_calling, else: :trying)
+         }}
+
+      {:error, _} ->
+        take_next(%{uac | next_targets: rest}, call)
+    end
   end
 end

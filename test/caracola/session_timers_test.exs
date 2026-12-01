@@ -3,7 +3,7 @@ defmodule Caracola.SessionTimersTest do
   use ExUnit.Case, async: false
 
   alias Caracola.{Dialog, Message, SDP, SessionTimers, UAC}
-  alias Caracola.Test.{Client, Location, Server, TimerProxy, TimerUA1, TimerUA2}
+  alias Caracola.Test.{Client, Location, Raw, Server, TimerProxy, TimerUA1, TimerUA2}
 
   import Caracola.Test.Helpers
 
@@ -152,5 +152,67 @@ defmodule Caracola.SessionTimersTest do
     assert is_integer(refresh(dia))
     assert expires(remote(dia, Server)) == nil
     assert {:ok, 200, []} = UAC.bye(dia)
+  end
+
+  test "lowering the interval keeps the requested refresher" do
+    port2 = start_service(TimerUA2)
+    start_service(TimerUA1)
+    start_service(TimerProxy)
+    Location.put(TimerProxy, "ua2", "<sip:ua2@127.0.0.1:#{port2}>")
+    on_exit(fn -> Location.delete(TimerProxy, "ua2") end)
+
+    assert {:ok, 200, [dialog: dia]} =
+             UAC.invite(TimerUA1, "sip:ua2@caracola", [
+               @answer,
+               :auto_2xx_ack,
+               body: SDP.new("timer1"),
+               route: route(TimerProxy),
+               session_expires: {3600, :uac}
+             ])
+
+    assert session_expires(get(remote(dia, TimerUA2)).invite.request) ==
+             ["1800;refresher=uac"]
+
+    assert {:ok, 200, []} = UAC.bye(dia)
+  end
+
+  test "a 2xx without refresher makes the uac refresh" do
+    start_service(TimerUA1)
+    {socket, port} = Raw.open!()
+    parent = self()
+
+    spawn(fn ->
+      {ip, remote, packet} = Raw.recv!(socket)
+
+      Raw.send!(
+        socket,
+        ip,
+        remote,
+        Raw.response(packet, 200, "OK", [
+          "Contact: <sip:uas@127.0.0.1:#{port}>",
+          "Session-Expires: 1800",
+          "Supported: timer",
+          "Require: timer"
+        ])
+      )
+
+      send(parent, :answered)
+    end)
+
+    assert {:ok, 200, [dialog: dialog]} =
+             UAC.invite(TimerUA1, "sip:uas@127.0.0.1:#{port}", [
+               :auto_2xx_ack,
+               body: SDP.new("timer1")
+             ])
+
+    assert_receive :answered
+    eventually(fn -> expires(dialog) == 1800 end)
+    assert is_integer(refresh(dialog))
+    assert refresh(dialog) > 800_000
+  end
+
+  defp get(dialog) do
+    {:ok, dialog} = Dialog.get(dialog)
+    dialog
   end
 end

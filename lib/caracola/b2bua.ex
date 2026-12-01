@@ -25,6 +25,13 @@ defmodule Caracola.B2BUA do
       final response relayed back. A re-INVITE without SDP is answered with
       the last SDP sent to that leg.
     * A CANCEL of the A leg cancels the B leg.
+    * While the B INVITE is still in progress, a CANCEL, a BYE of the A leg
+      or the end of its dialog does not stop the bridge at once. Later
+      provisional responses are ignored. A 2xx is ACKed and the B leg is
+      hung up; any other final result stops the bridge. A second hangup
+      during that wait does nothing.
+    * A session refresh (`{:invite_refresh, sdp}`) of an answered leg is
+      sent again on that leg.
     * When the INVITE usage of a leg ends for any other reason (a timeout,
       for example), the other leg is hung up.
 
@@ -172,6 +179,11 @@ defmodule Caracola.B2BUA do
       :ok -> :ok
       :not_found -> :cont
     end
+  end
+
+  defcb sip_dialog_update({:invite_refresh, sdp}, dialog, call) do
+    notify(call, {:refresh, Dialog.handle(dialog), sdp})
+    :cont
   end
 
   defcb sip_dialog_update({:invite_status, {:stop, reason}}, dialog, call) do

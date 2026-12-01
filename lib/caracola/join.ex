@@ -19,7 +19,9 @@ defmodule Caracola.Join do
       it is an early dialog this UA did not start;
     * with 603 if the dialog has already been hung up;
     * with 400 if the header is invalid, or the INVITE has a Replaces
-      header too.
+      header too;
+    * with 403 unless the request comes from a party of that dialog, or
+      `sip_join_authorize/3` returns `true` (barge-in by a third UA).
 
   Otherwise `sip_invite/2` is called as usual, and `joined/1` returns the
   handle of the joined dialog. Joining the sessions (mixing their media, or
@@ -40,7 +42,7 @@ defmodule Caracola.Join do
 
   use Malla.Plugin, plugin_deps: [Caracola]
 
-  alias Caracola.{Dialog, Message}
+  alias Caracola.{Call, Dialog, Message}
   alias Caracola.Dialog.{Invite, Ref}
 
   @impl true
@@ -97,19 +99,46 @@ defmodule Caracola.Join do
       {:ok, call_id, id, _params} ->
         if Message.header(req, "replaces") != [],
           do: {:error, {:invalid_request, "Join with Replaces"}},
-          else: call_id |> Ref.find(id, call) |> check_dialog()
+          else: call_id |> Ref.find(id, call) |> check_dialog(req, call)
     end
   end
 
   defp check(_req, _call), do: :ok
 
-  defp check_dialog(%Dialog{invite: %Invite{status: status}}) do
+  defp check_dialog(%Dialog{invite: %Invite{status: status}} = dialog, req, call) do
     case status do
       :bye -> {:error, :decline}
       :proceeding_uas -> {:error, :no_transaction}
-      _ -> :ok
+      _ -> authorize(dialog, req, call)
     end
   end
 
-  defp check_dialog(_dialog), do: {:error, :no_transaction}
+  defp check_dialog(_dialog, _req, _call), do: {:error, :no_transaction}
+
+  defp authorize(%Dialog{} = dialog, %Message{} = req, call) do
+    allowed =
+      if function_exported?(call.service, :sip_join_authorize, 3) do
+        case Call.callback(call, :sip_join_authorize, [dialog, req, call]) do
+          true -> true
+          false -> false
+          _ -> party?(dialog, req)
+        end
+      else
+        party?(dialog, req)
+      end
+
+    if allowed, do: :ok, else: {:error, :forbidden}
+  end
+
+  defp party?(%Dialog{local_uri: local, remote_uri: remote}, %Message{from: from}),
+    do: same_party?(from, local) or same_party?(from, remote)
+
+  defp same_party?(%Caracola.URI{scheme: scheme, user: user, domain: domain}, %Caracola.URI{
+         scheme: scheme,
+         user: user,
+         domain: domain
+       }),
+       do: true
+
+  defp same_party?(_, _), do: false
 end

@@ -52,6 +52,14 @@ defmodule Caracola.PublishTest do
     assert {:ok, %Publication{data: "data3"}} = EventCompositor.find(Compositor, aor, tag2)
   end
 
+  test "an initial publish with expires 0 is not stored", %{uri: uri, aor: aor} do
+    assert {:ok, 200, metas} =
+             UAC.publish(Client, uri, event: "nkpublish", expires: 0, body: "gone")
+
+    assert metas[:expires] == 0
+    assert EventCompositor.list(Compositor, aor, "nkpublish") == []
+  end
+
   test "errors", %{uri: uri} do
     assert {:ok, 400, []} = UAC.publish(Client, uri, event: "nkpublish")
     assert {:ok, 489, []} = UAC.publish(Client, uri, event: "other", body: "a")

@@ -19,7 +19,11 @@ defmodule Caracola.Replaces do
       did not start;
     * with 486 if it has `early-only` and the dialog is confirmed;
     * with 603 if the dialog has already been hung up;
-    * with 400 if the header is invalid.
+    * with 400 if the header is invalid;
+    * with 403 unless the request comes from a party of that dialog, or
+      `sip_replaces_authorize/3` returns `true`. Attended transfer and call
+      pickup do that: the UA that sends the INVITE is not one of the
+      parties.
 
   Otherwise `sip_invite/2` is called as usual (`replaced/1` returns the
   handle of the replaced dialog), and once the new dialog is confirmed
@@ -41,7 +45,7 @@ defmodule Caracola.Replaces do
 
   require Logger
 
-  alias Caracola.{Dialog, Message, UAC}
+  alias Caracola.{Call, Dialog, Message, UAC, URI}
   alias Caracola.Dialog.{Invite, Ref}
 
   @impl true
@@ -111,23 +115,53 @@ defmodule Caracola.Replaces do
       {:ok, call_id, id, params} ->
         call_id
         |> Ref.find(id, call)
-        |> check_dialog(List.keymember?(params, "early-only", 0))
+        |> check_dialog(List.keymember?(params, "early-only", 0), req, call)
     end
   end
 
   defp check(_req, _call), do: :ok
 
-  defp check_dialog(%Dialog{invite: %Invite{status: status}}, early_only?) do
+  defp check_dialog(%Dialog{invite: %Invite{status: status}} = dialog, early_only?, req, call) do
     cond do
       status == :bye -> {:error, :decline}
       status == :proceeding_uas -> {:error, :no_transaction}
-      status == :proceeding_uac -> :ok
+      status == :proceeding_uac -> authorize(dialog, req, call)
       early_only? -> {:error, :busy}
-      true -> :ok
+      true -> authorize(dialog, req, call)
     end
   end
 
-  defp check_dialog(_dialog, _early_only?), do: {:error, :no_transaction}
+  defp check_dialog(_dialog, _early_only?, _req, _call), do: {:error, :no_transaction}
+
+  # RFC 3891 leaves the authorization to the application. The default allows
+  # only the parties of the dialog. Attended transfer is a third party, so
+  # the service returns true from sip_replaces_authorize/3.
+  defp authorize(%Dialog{} = dialog, %Message{} = req, call) do
+    allowed =
+      if function_exported?(call.service, :sip_replaces_authorize, 3) do
+        case Call.callback(call, :sip_replaces_authorize, [dialog, req, call]) do
+          true -> true
+          false -> false
+          _ -> party?(dialog, req)
+        end
+      else
+        party?(dialog, req)
+      end
+
+    if allowed, do: :ok, else: {:error, :forbidden}
+  end
+
+  defp party?(%Dialog{local_uri: local, remote_uri: remote}, %Message{from: from}),
+    do: same_party?(from, local) or same_party?(from, remote)
+
+  defp same_party?(%URI{scheme: scheme, user: user, domain: domain}, %URI{
+         scheme: scheme,
+         user: user,
+         domain: domain
+       }),
+       do: true
+
+  defp same_party?(_, _), do: false
 
   defp hang_up({:dialog, service, call_id, _} = replaced) do
     case Dialog.get(replaced) do

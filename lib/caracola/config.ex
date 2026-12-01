@@ -81,7 +81,8 @@ defmodule Caracola.Config do
       type: {:custom, __MODULE__, :validate_words, []},
       doc:
         "INFO packages received (RFC 6086), sent in the Recv-Info header of INVITEs " <>
-          "and their responses. Without it, no Recv-Info is sent (see `Caracola.InfoPackages`)."
+          "and of responses from 101 to 299. Without it, no Recv-Info is sent " <>
+          "(see `Caracola.InfoPackages`)."
     ],
     route: [type: {:list, :string}, default: [], doc: "Default Route URIs."],
     no_100: [type: :boolean, default: false, doc: "Do not send automatic 100 Trying."],
@@ -132,6 +133,12 @@ defmodule Caracola.Config do
       doc:
         "Instance id (RFC 5626 `+sip.instance`, used by outbound and GRUU), " <>
           "like `\"<urn:uuid:...>\"`. By default, one derived from the service and node names."
+    ],
+    gruu_secret: [
+      type: {:custom, __MODULE__, :validate_secret, []},
+      doc:
+        "Shared secret for temporary GRUUs (at least 16 bytes, the same on every node). " <>
+          "Without it, the key is local to the node (see `Caracola.Gruu`)."
     ]
   ]
 
@@ -211,4 +218,10 @@ defmodule Caracola.Config do
 
   def validate_min(value, min),
     do: {:error, "expected an integer >= #{min}, got: #{inspect(value)}"}
+
+  @doc false
+  def validate_secret(bin) when is_binary(bin) and byte_size(bin) >= 16, do: {:ok, bin}
+
+  def validate_secret(other),
+    do: {:error, "expected a binary of at least 16 bytes, got: #{inspect(other)}"}
 end

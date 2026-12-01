@@ -43,7 +43,8 @@ defmodule Caracola.Call.Trans do
           prack: {pos_integer(), pos_integer(), Message.method()} | nil,
           pracks: [tuple()],
           expire_timer: timer(),
-          start_time: integer() | nil
+          start_time: integer() | nil,
+          next_targets: [{atom(), :inet.ip_address(), :inet.port_number()}]
         }
 
   defstruct [
@@ -71,6 +72,7 @@ defmodule Caracola.Call.Trans do
     prack: nil,
     pracks: [],
     to_tags: [],
-    stateless: false
+    stateless: false,
+    next_targets: []
   ]
 end

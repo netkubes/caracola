@@ -3,7 +3,7 @@ defmodule Caracola.B2BUATest do
   use ExUnit.Case, async: false
 
   alias Caracola.{B2BUA, Dialog, SDP, UAC}
-  alias Caracola.Test.{B2B, Repl1, Repl2}
+  alias Caracola.Test.{B2B, B2BTimer, Repl1, Repl2, TimerUA1}
 
   import Caracola.Test.Helpers
 
@@ -128,5 +128,79 @@ defmodule Caracola.B2BUATest do
     assert_receive {Repl2, {:bye, _}}
     eventually(fn -> Dialog.get(a) == {:error, :unknown_dialog} end)
     assert {:error, :not_found} = B2BUA.hangup(B2B, bridge.a_call_id)
+  end
+
+  test "cancel crossed with the 200 of B", %{uri: uri} do
+    assert {:async, handle} =
+             UAC.invite(Repl1, uri.("hold"), [
+               :async,
+               body: offer(),
+               callback: callback()
+             ])
+
+    assert_receive {Repl2, {:hold, req}}
+    assert :ok = Caracola.reply(req, :ringing)
+    assert_receive {:callback, {:resp, 180, %Caracola.Message{call_id: call_id}}}
+
+    [{pid, _}] = Registry.lookup(Caracola.B2BUA.Registry, {B2B, call_id})
+    :sys.suspend(pid)
+
+    try do
+      assert :ok = UAC.cancel(handle)
+
+      assert :ok = Caracola.reply(req, {:ok, [body: offer()]})
+
+      eventually(fn ->
+        {:messages, messages} = Process.info(pid, :messages)
+
+        Enum.any?(messages, fn
+          {:uac, :invite, {:resp, code, _}} when code >= 200 -> true
+          _ -> false
+        end)
+      end)
+    after
+      :sys.resume(pid)
+    end
+
+    assert_receive {:callback, {:resp, 487, _}}
+    assert_receive {Repl2, {:dialog, {:invite_status, :confirmed}}}
+    assert_receive {Repl2, {:bye, bye}}
+    assert_receive {:b2bua, {:stop, :cancelled}, _}
+    eventually(fn -> Dialog.list(Repl2, bye.call_id) == [] end)
+    eventually(fn -> Dialog.list(B2B, call_id) == [] end)
+  end
+
+  test "bye during a provisional cancels B", %{uri: uri} do
+    assert {:async, _handle} =
+             UAC.invite(Repl1, uri.("answer"), [
+               :async,
+               {:add, "x-prov", "true"},
+               {:add, "x-sleep", "2000"},
+               body: offer(),
+               callback: callback()
+             ])
+
+    assert_receive {:callback, {:resp, 180, resp}}
+    assert {:ok, 200, []} = UAC.bye(Dialog.handle(resp))
+    assert_receive {Repl2, {:cancel, _}}
+    assert_receive {:b2bua, {:stop, {:bye, :a}}, _}
+  end
+
+  test "session refresh of leg A is sent when the caller did not ask for it" do
+    start_service(TimerUA1)
+    start_service(B2BTimer, target: Repl2)
+
+    assert {:ok, 200, [{:dialog, dialog}, {"session-expires", ["2;refresher=uas"]}]} =
+             UAC.invite(TimerUA1, "sip:answer@127.0.0.1:#{port(B2BTimer)}", [
+               :auto_2xx_ack,
+               body: SDP.new("timer1"),
+               session_expires: 2,
+               min_se: 1,
+               get_meta: ["session-expires"]
+             ])
+
+    assert_receive {:b2bua, :answered, _}
+    assert_receive {TimerUA1, {:route, :invite}}, 2_500
+    assert {:ok, 200, []} = UAC.bye(dialog)
   end
 end

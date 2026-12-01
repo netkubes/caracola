@@ -49,7 +49,8 @@ defmodule Caracola.Call.Proxy do
         {:reply, {:extension_required, "path"}}
 
       true ->
-        {:ok, %{req | max_forwards: (forwards || 70) - 1}}
+        # A missing Max-Forwards is forwarded as 70 (RFC 3261 §16.6).
+        {:ok, %{req | max_forwards: if(forwards, do: forwards - 1, else: 70)}}
     end
   end
 
@@ -79,11 +80,13 @@ defmodule Caracola.Call.Proxy do
     case prepare(req, uri, Enum.reject(opts, &(&1 == :stateless)), call) do
       {:ok, req, send_opts} ->
         case Transp.send_request(req, [:stateless_via | send_opts], call.config) do
-          {:ok, _} -> :ok
-          {:error, error} -> Logger.notice("stateless proxy could not send: #{inspect(error)}")
-        end
+          {:ok, _} ->
+            :noreply
 
-        :noreply
+          {:error, error} ->
+            Logger.notice("stateless proxy could not send: #{inspect(error)}")
+            {:reply, :service_unavailable}
+        end
 
       {:error, error} ->
         Logger.warning("invalid proxy options #{inspect(opts)}: #{inspect(error)}")

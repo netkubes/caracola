@@ -108,7 +108,13 @@ defmodule Caracola do
 
   @doc """
   Returns `true` if the SIP part of a service is ready: the service is
-  running, and its call processes and all its listeners have started.
+  running, the call registry and the call supervisor exist, and at least
+  as many listeners are registered as addresses in the `listen` option.
+
+  Call processes start on demand and are not part of this check. An
+  address without a transport (`sip:all:5060`) is one address in `listen`
+  but starts a UDP socket and a TCP listener on the same port, so this can
+  return `true` once the first of those two is registered.
 
   Malla starts the processes of the plugins in the background, so they are
   not ready yet when `start_link` returns. See `wait_ready/2`.

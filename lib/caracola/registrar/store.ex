@@ -43,8 +43,14 @@ defmodule Caracola.Registrar.Store do
     end
   end
 
+  # Tombstones, not a bare delete: an older write must not bring the rows back
   def op(:del_all, service) do
-    :ets.match_delete(@table, {{service, :_}, :_, :_, :_})
+    version = version()
+    expires = System.os_time(:second) + 300
+
+    for [aor] <- :ets.match(@table, {{service, :"$1"}, :_, :_, :_}),
+        do: write(service, aor, [], expires, version)
+
     :ok
   end
 
@@ -57,14 +63,14 @@ defmodule Caracola.Registrar.Store do
   # one. Returns true if written.
   def write(service, aor, contacts, expires, version) do
     key = {service, aor}
+    row = {key, contacts, expires, version}
 
-    case :ets.lookup(@table, key) do
-      [{_, _, _, current}] when current >= version ->
-        false
-
-      _ ->
-        :ets.insert(@table, {key, contacts, expires, version})
-        true
+    if :ets.insert_new(@table, row) do
+      true
+    else
+      :ets.select_replace(@table, [
+        {{key, :_, :_, :"$1"}, [{:<, :"$1", version}], [{:const, row}]}
+      ]) == 1
     end
   end
 

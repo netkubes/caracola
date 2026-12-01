@@ -3,7 +3,8 @@ defmodule Caracola.GruuTest do
   use ExUnit.Case, async: false
 
   alias Caracola.{Gruu, Registrar, UAC, URI}
-  alias Caracola.Test.{GruuRegistrar, GruuUA1, GruuUA2}
+  alias Caracola.Registrar.Store
+  alias Caracola.Test.{GruuRegA, GruuRegB, GruuRegC, GruuRegistrar, GruuUA1, GruuUA2}
 
   import Caracola.Test.Helpers
 
@@ -93,5 +94,33 @@ defmodule Caracola.GruuTest do
 
     assert {:ok, 200, []} = UAC.register(GruuUA1, registrar, [:unregister_all])
     assert Gruu.registrar_find(GruuRegistrar, tmp3) == []
+  end
+
+  test "a temporary gruu resolves on another registrar that shares the secret" do
+    secret = String.duplicate("k", 16)
+    other = String.duplicate("x", 16)
+
+    on_exit(fn ->
+      for service <- [GruuRegA, GruuRegB, GruuRegC], do: Registrar.clear(service)
+    end)
+
+    start_service(GruuRegA, sip: [gruu_secret: secret])
+    start_service(GruuRegB, sip: [gruu_secret: secret])
+    start_service(GruuRegC, sip: [gruu_secret: other])
+
+    assert {:ok, 200, [contacts: [contact]]} =
+             UAC.register(GruuUA1, "sip:127.0.0.1:#{port(GruuRegA)}", [
+               :contact,
+               get_meta: [:contacts]
+             ])
+
+    [_, tmp] = gruus(contact)
+    assert [_ | _] = found = Gruu.registrar_find(GruuRegA, tmp)
+
+    Store.load(GruuRegB, Store.dump(GruuRegA))
+    Store.load(GruuRegC, Store.dump(GruuRegA))
+
+    assert Gruu.registrar_find(GruuRegB, tmp) == found
+    assert Gruu.registrar_find(GruuRegC, tmp) == []
   end
 end

@@ -49,8 +49,9 @@ values:
 ```
 
 Responses to INVITE from 101 to 299 have the dialog handle first (`[dialog: dialog]`),
-and 2xx responses to SUBSCRIBE and REFER the subscription handle
-(`[subscription: subscription]`).
+2xx responses to SUBSCRIBE and REFER the subscription handle
+(`[subscription: subscription]`), and 2xx responses to PUBLISH the entity
+tag and the granted expiration (`[sip_etag: tag, expires: seconds]`).
 
 ### Asynchronous requests
 

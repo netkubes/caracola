@@ -39,6 +39,17 @@ defmodule Caracola.PushTest do
     do:
       UAC.invite(Client, "sip:client@caracola", [:auto_2xx_ack, route: route(PushProxy)] ++ opts)
 
+  test "each push contact gets its own feature-caps", %{server: server} do
+    proxy = start_proxy()
+    contact = push_contact(server, "tok1") <> ", " <> push_contact(server, "tok2")
+
+    assert {:ok, 200, [{"feature-caps", caps}]} = register(proxy, contact)
+    assert length(caps) == 2
+    assert Enum.all?(caps, &(&1 =~ ~s(+sip.pns="apns")))
+    assert Enum.all?(caps, &(&1 =~ "+sip.pnspurr="))
+    refute Enum.at(caps, 0) == Enum.at(caps, 1)
+  end
+
   test "devices are woken up and get the request after registering", %{server: server} do
     proxy = start_proxy()
 

@@ -222,6 +222,11 @@ defmodule Caracola.Parser do
     end
   end
 
+  # RFC 3261 §11: OPTIONS (and any method) may use `*` as the Request-URI.
+  defp class({:req, method, "*"}) do
+    {:ok, {:req, method}, %URI{scheme: :sip, domain: "*"}}
+  end
+
   defp class({:req, method, ruri}) do
     case URI.parse("<" <> ruri <> ">") do
       {:ok, [ruri]} -> {:ok, {:req, method}, ruri}

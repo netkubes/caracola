@@ -175,9 +175,13 @@ defmodule Caracola.Push do
         # The routes waiting for these devices go on
         for push <- pushes, do: registered(service, push.purr)
 
-        [push | _] = pushes
-        caps = ~s(*;+sip.pns="#{push.provider}";+sip.pnspurr="#{push.purr}")
-        {:ok, opts ++ [{:add, "feature-caps", caps}]}
+        caps =
+          for push <- pushes,
+              do:
+                {:add, "feature-caps",
+                 ~s(*;+sip.pns="#{push.provider}";+sip.pnspurr="#{push.purr}")}
+
+        {:ok, opts ++ caps}
 
       reply ->
         reply

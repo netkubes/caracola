@@ -23,6 +23,15 @@ defmodule Caracola.Call.Transp do
   """
   @spec send_request(Message.t(), list(), keyword()) :: {:ok, Message.t()} | {:error, term()}
   def send_request(%Message{} = req, opts, config) do
+    case send_request_with_targets(req, opts, config) do
+      {:ok, msg, _rest} -> {:ok, msg}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc false
+  # Like `send_request/3`, plus the RFC 3263 targets still to try.
+  def send_request_with_targets(%Message{} = req, opts, config) do
     {dest, req} = destination(req)
 
     # Plugins can stop the request once its destination is known (see
@@ -36,20 +45,75 @@ defmodule Caracola.Call.Transp do
 
     result =
       case Util.opt(opts, :route_flow) do
-        # Through an outbound flow (RFC 5626)
+        # Through an outbound flow (RFC 5626). There is no other target.
         %Port{} = flow ->
-          Transport.send_message(flow, make)
+          case Transport.send_message(flow, make) do
+            {:ok, port, msg} -> {:ok, port, msg, []}
+            {:error, _} = error -> error
+          end
 
         nil ->
-          Transport.send_message(req.service, plain(dest), make, transport_opts(config, opts))
+          Transport.send_message_targets(
+            req.service,
+            plain(dest),
+            make,
+            transport_opts(config, opts, dest)
+          )
       end
 
     case result do
-      {:ok, port, msg} -> {:ok, %{msg | port: port}}
+      {:ok, port, msg, rest} -> {:ok, %{msg | port: port}, rest}
       {:error, error} -> {:error, error}
     end
   catch
     {:caracola_not_sent, reason} -> {:error, reason}
+  end
+
+  @doc false
+  # Sends `req` (already prepared once) to one resolved target. The Via
+  # added for the previous target is removed so `prepare_request` puts a
+  # new branch on top. Record-Route or Path added for us is removed too,
+  # and added again for the new transport.
+  def send_to_target(%Message{} = req, target, opts, config) do
+    req = strip_local(req, opts)
+
+    make = fn port ->
+      case req.service.caracola_sending_request(req, port) do
+        :ok -> prepare_request(req, port, opts, config)
+        {:error, reason} -> throw({:caracola_not_sent, reason})
+      end
+    end
+
+    case Transport.send_message_targets(
+           req.service,
+           target,
+           make,
+           Keyword.delete(transport_opts(config, opts), :request_uri)
+         ) do
+      {:ok, port, msg, rest} -> {:ok, %{msg | port: port}, rest}
+      {:error, error} -> {:error, error}
+    end
+  catch
+    {:caracola_not_sent, reason} -> {:error, reason}
+  end
+
+  defp strip_local(%Message{vias: [_ | vias]} = req, opts) do
+    req = %{req | vias: vias, port: nil}
+
+    cond do
+      :record_route in opts -> drop_first_header(req, "record-route")
+      :path in opts -> drop_first_header(req, "path")
+      true -> req
+    end
+  end
+
+  defp strip_local(%Message{} = req, _opts), do: %{req | port: nil}
+
+  defp drop_first_header(%Message{headers: headers} = req, name) do
+    case Enum.split_while(headers, fn {header, _} -> header != name end) do
+      {kept, [{^name, _} | rest]} -> %{req | headers: kept ++ rest}
+      _ -> req
+    end
   end
 
   defp destination(%Message{ruri: ruri, routes: []} = req), do: {ruri, req}
@@ -233,12 +297,19 @@ defmodule Caracola.Call.Transp do
     }
   end
 
-  defp transport_opts(config, opts) do
+  defp transport_opts(config, opts, dest \\ nil) do
     # opts mixes flags and {key, value} pairs
-    [udp_max_size: config[:udp_max_size] || 1300, udp_to_tcp: true] ++
-      for({key, _} = opt <- opts, key in [:tls, :connect_timeout, :idle_timeout], do: opt) ++
-      if(:new_connection in opts, do: [new_connection: true], else: []) ++
-      if(config[:tls_client], do: [tls: config[:tls_client]], else: [])
+    base =
+      [udp_max_size: config[:udp_max_size] || 1300, udp_to_tcp: true] ++
+        for(
+          {key, _} = opt <- opts,
+          key in [:tls, :connect_timeout, :idle_timeout, :resolver, :cache],
+          do: opt
+        ) ++
+        if(:new_connection in opts, do: [new_connection: true], else: []) ++
+        if(config[:tls_client], do: [tls: config[:tls_client]], else: [])
+
+    if match?(%URI{port: nil}, dest), do: Keyword.put(base, :request_uri, plain(dest)), else: base
   end
 
   ## ===================================================================
