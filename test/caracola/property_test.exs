@@ -358,8 +358,8 @@ defmodule Caracola.PropertyTest do
 
       assert {:ok, response} = Serializer.error_response(error)
 
-      assert {:ok,
-              %Message{class: {:resp, 400, "Invalid Max-Forwards"}, call_id: ^call_id} = msg, ""} =
+      assert {:ok, %Message{class: {:resp, 400, "Invalid Max-Forwards"}, call_id: ^call_id} = msg,
+              ""} =
                Parser.parse(response)
 
       assert {:ok, "z9hG4bK" <> ^branch} = Via.get_param(hd(msg.vias), "branch")
