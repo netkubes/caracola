@@ -29,6 +29,21 @@ defmodule Caracola.Test.Sipp do
   @doc "Starts sipp in the background (as UAS), returning a Task with its result."
   def async(args, opts \\ []), do: Task.async(fn -> run(args, opts) end)
 
+  @doc """
+  Cumulative call rate (calls/s) from the last SIPp statistics screen.
+
+  The screen has a periodic column and a cumulative one. The cumulative
+  value is what the run actually sustained.
+  """
+  def call_rate(%{out: out}), do: call_rate(out)
+
+  def call_rate(out) when is_binary(out) do
+    case Regex.scan(~r/Call Rate\s+\|\s+[0-9.]+\s+cps\s+\|\s+([0-9.]+)\s+cps/, out) do
+      [] -> nil
+      matches -> matches |> List.last() |> List.last() |> String.to_float()
+    end
+  end
+
   # Cumulative value of a counter of the last statistics screen
   defp counter(out, name) do
     case Regex.scan(~r/#{name}\s+\|\s+\d+\s+\|\s+(\d+)/, out) do

@@ -18,9 +18,26 @@ defmodule Caracola.Interop.LoadTest do
     Sipp.run(["-i", "127.0.0.1", "-p", "#{Sipp.free_port()}", target] ++ args, timeout: timeout)
   end
 
-  defp report(name, result) do
-    IO.puts("\n== #{name}: #{result.ok} ok, #{result.failed} failed\n#{Sipp.summary(result)}")
+  # `expected_rate` is the `-r` given to this SIPp process. The UAS in the
+  # proxy tests is not paced, so its cumulative rate includes the time it
+  # waited for the UAC and is not checked.
+  defp report(name, result, expected_rate \\ nil) do
+    achieved = Sipp.call_rate(result)
+
+    requested =
+      if expected_rate, do: " (requested #{expected_rate})", else: ""
+
+    IO.puts(
+      "\n== #{name}: #{result.ok} ok, #{result.failed} failed, #{achieved} cps#{requested}\n" <>
+        Sipp.summary(result)
+    )
+
     assert %{status: 0, failed: 0} = result
+
+    if expected_rate do
+      assert is_float(achieved)
+      assert achieved >= expected_rate * 0.9
+    end
   end
 
   defp timeout, do: div(calls(), rate()) + 60
@@ -41,7 +58,7 @@ defmodule Caracola.Interop.LoadTest do
       "#{rate() * 4}"
     ]
 
-    report("UAS", sipp_uac("127.0.0.1:#{port}", args, timeout()))
+    report("UAS", sipp_uac("127.0.0.1:#{port}", args, timeout()), rate())
   end
 
   test "SIPp UAC to Caracola UAS (OPTIONS over UDP)" do
@@ -49,12 +66,24 @@ defmodule Caracola.Interop.LoadTest do
     # the response, to absorb retransmissions
     port = start_service(UAS, sip: [max_calls: 1_000_000])
     memory = :erlang.memory(:processes)
-    args = ["-sf", Sipp.scenario("options.xml"), "-m", "#{calls() * 4}", "-r", "#{rate() * 4}"]
+    open = max(calls() * 4, rate() * 4)
+
+    args = [
+      "-sf",
+      Sipp.scenario("options.xml"),
+      "-m",
+      "#{calls() * 4}",
+      "-r",
+      "#{rate() * 4}",
+      "-l",
+      "#{open}"
+    ]
+
     result = sipp_uac("127.0.0.1:#{port}", args, timeout())
     calls = Caracola.Call.count(UAS)
     per_call = div(:erlang.memory(:processes) - memory, max(calls, 1))
     IO.puts("\n== OPTIONS: #{calls} live calls, #{per_call} bytes per call")
-    report("OPTIONS", result)
+    report("OPTIONS", result, rate() * 4)
   end
 
   for mode <- [:stateful, :stateless] do
@@ -83,7 +112,12 @@ defmodule Caracola.Interop.LoadTest do
         "#{rate() * 4}"
       ]
 
-      report("#{unquote(mode)} proxy (UAC)", sipp_uac("127.0.0.1:#{pport}", args, timeout()))
+      report(
+        "#{unquote(mode)} proxy (UAC)",
+        sipp_uac("127.0.0.1:#{pport}", args, timeout()),
+        rate()
+      )
+
       report("#{unquote(mode)} proxy (UAS)", Task.await(uas, :infinity))
     end
   end
