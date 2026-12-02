@@ -59,6 +59,24 @@ end
 
 See the [plugins guide](guides/10-plugins.md) for the complete list.
 
+## Performance
+
+Each call is an Erlang process, and messages of different calls are
+parsed and processed in parallel. Highest rates measured with SIPp over
+UDP, SIPp on the same machine, with no more than 0.1% of calls failing
+and retransmissions under 1% of the calls:
+
+| Scenario | Apple M2 Max, 12 cores | Intel i5-10500T VM, 10 vCPUs |
+| --- | --- | --- |
+| UAS (INVITE, ACK, BYE) | 17,500 calls/s | 7,500 calls/s |
+| Stateful proxy | 7,500 calls/s | 2,500 calls/s |
+| Stateless proxy | 7,500 calls/s | 2,500 calls/s |
+| OPTIONS | 50,000 requests/s | 10,000 requests/s |
+
+A live call takes about 7 KB of process memory. How these were measured,
+how to repeat them (`mix test --only capacity`) and the sizing limits are
+in [Interoperability and performance](guides/14-interoperability-and-performance.md).
+
 ## Installation
 
 ```elixir
@@ -80,7 +98,7 @@ The guides start with the [introduction](guides/01-introduction.md) and
 two clients, and [a small PBX](guides/15-small-pbx.md) uses the registrar,
 B2BUA and dialog state plugins. NkSIP users can read
 [Migrating from NkSIP](guides/13-migrating-from-nksip.md). SIPp, FreeSWITCH,
-baresip and Asterisk interoperability, and load results, are in
+baresip and Asterisk interoperability, and load and capacity results, are in
 [Interoperability and performance](guides/14-interoperability-and-performance.md),
 and planned work in the [roadmap](ROADMAP.md).
 

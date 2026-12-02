@@ -28,7 +28,8 @@
   scanned every process.
 * **Tests.** Load tests with Caracola as the load generator, and SIPp
   capacity tests (`mix test --only capacity`) that raise the rate until a
-  step fails. Guide 14 has their results on macOS and on a Linux VM.
+  step fails. Guide 14 has their results on macOS and on a Linux VM, and
+  the README a summary.
 
 ## 0.1.2 (2026-12-01)
 

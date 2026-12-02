@@ -191,9 +191,10 @@ INVITE tests set `-l` to four times the rate (20,000 open calls at
 Caracola as the load generator (`Caracola.Test.Load`), against a
 Caracola UAS, directly or through a Caracola proxy. Client, proxy and
 server share one VM, so it measures the work of the three stacks
-together.
+together. With `LOAD_RATE=5000`, the proxy tests run three stacks at
+about 90% of the CPU of an M2 Max, and may miss their 90% rate check.
 
-## Results
+## Load results
 
 Measured on 2026-12-01 on an Apple M2 Max (12 cores, 32 GB), Elixir
 1.20.0 and OTP 29, with SIPp on the same machine. The command above was
