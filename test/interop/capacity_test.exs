@@ -5,9 +5,18 @@ defmodule Caracola.Interop.CapacityTest do
   #
   # Each step runs `CAPACITY_SECONDS` (20 by default) at one rate of
   # `CAPACITY_RATES` (a comma-separated list), with new services, and
-  # passes if SIPp reports no failed call, the paced SIPp reaches 95% of the
-  # rate, and fewer than 1% of the calls have a retransmitted message. The
-  # test stops at the first step that does not pass.
+  # passes if fewer than 0.1% of the calls do not succeed (failed, or still
+  # open when SIPp stops: a call whose datagram was lost can wait forever in
+  # a SIPp scenario), and there are fewer retransmissions than 1% of the
+  # calls. The test stops at the first
+  # step that does not pass.
+  #
+  # The cumulative rate of SIPp is printed but not checked: it divides the
+  # calls by the time until the last one ends, so a single call that waits
+  # for a timeout (a datagram lost in the kernel, as on a loaded Linux VM)
+  # takes it far below the rate sent. A node that falls behind is detected
+  # by the retransmissions instead: any answer later than timer A (500 ms)
+  # makes SIPp retransmit.
   use ExUnit.Case, async: false
 
   @moduletag :capacity
@@ -76,9 +85,9 @@ defmodule Caracola.Interop.CapacityTest do
       failed: result.failed,
       retrans: retrans,
       time: response_time(result.out),
-      pass:
-        result.status == 0 and result.failed == 0 and result.ok == calls and
-          achieved >= rate * 0.95 and retrans < calls * 0.01
+      # Not the exit status: SIPp exits with an error when some call failed
+      # or was still open
+      pass: is_integer(result.ok) and calls - result.ok < calls * 0.001 and retrans < calls * 0.01
     }
   end
 

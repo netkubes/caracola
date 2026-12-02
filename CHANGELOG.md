@@ -21,6 +21,14 @@
   has an invalid `rport`; it uses the port of the Via.
 * The monitors that release `max_calls` slots are spread among one
   process per scheduler.
+* The node id and the CSeq counter are created when the application
+  starts. They were created on first use, so concurrent processes could
+  store different ids (breaking the recognition of own To-tags,
+  stateless proxy branches and outbound flow tokens), and each store
+  scanned every process.
+* **Tests.** Load tests with Caracola as the load generator, and SIPp
+  capacity tests (`mix test --only capacity`) that raise the rate until a
+  step fails. Guide 14 has their results on macOS and on a Linux VM.
 
 ## 0.1.2 (2026-12-01)
 

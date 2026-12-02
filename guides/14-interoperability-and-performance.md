@@ -187,6 +187,12 @@ sets `-l` to the greater of its call count and four times its rate. The
 INVITE tests set `-l` to four times the rate (20,000 open calls at
 5,000/s).
 
+`test/interop/caracola_load_test.exs` runs the same scenarios with
+Caracola as the load generator (`Caracola.Test.Load`), against a
+Caracola UAS, directly or through a Caracola proxy. Client, proxy and
+server share one VM, so it measures the work of the three stacks
+together.
+
 ## Results
 
 Measured on 2026-12-01 on an Apple M2 Max (12 cores, 32 GB), Elixir
@@ -209,6 +215,52 @@ OPTIONS sent its 400,000 requests in about 20 seconds, less than timer
 J, so all of them were still alive when SIPp returned, at 6,983 bytes of
 process memory each.
 
+These rates are the ones requested from SIPp, which paces the calls:
+they show that a rate is sustained, not how far each test could go. The
+capacity tests answer that.
+
+## Capacity tests
+
+```bash
+mix test --only capacity test/interop/capacity_test.exs
+```
+
+They raise the rate step by step, with the same scenarios as the load
+tests, and report the highest rate that passes. Each step lasts
+`CAPACITY_SECONDS` (20 by default) at one rate of `CAPACITY_RATES` (a
+comma-separated list; 2,500 to 20,000 calls/s for the INVITE tests,
+10,000 to 60,000 for OPTIONS), with new services. A step passes if fewer
+than 0.1% of its calls do not succeed (failed, or still open when SIPp
+stops) and SIPp retransmits fewer messages than 1% of the calls. The
+test stops at the first step that does not pass. The cumulative rate of
+SIPp is printed but not checked: a single call that waits for a timeout
+takes it far below the rate sent, while a node that falls behind makes
+SIPp retransmit. Each test prints the machine, OTP, Elixir and SIPp
+versions first, to compare hosts.
+
+Measured on 2026-12-02 with seed 1, SIPp on the same machine:
+
+| Test | Apple M2 Max, 12 cores, macOS | Intel i5-10500T VM, 10 vCPUs, Debian 13 |
+| --- | --- | --- |
+| UAS (INVITE, ACK, BYE) | 17,500 calls/s | 7,500 calls/s |
+| Stateful proxy | 7,500 calls/s | 2,500 calls/s |
+| Stateless proxy | 7,500 calls/s | 2,500 calls/s |
+| OPTIONS | 50,000 calls/s | 10,000 calls/s |
+
+The Mac ran Elixir 1.20.0 and SIPp 3.8.0; the VM, Elixir 1.20.4 and SIPp
+3.7.3, both on OTP 29. Past its last step, every test collapsed rather
+than degrading: late answers make SIPp retransmit, which adds load.
+
+On the Mac, all of them stop at about the same number of datagrams
+received by the node: one per OPTIONS, three per call for the UAS
+(INVITE, ACK, BYE) and six for a proxy (three from each side), about
+50,000 a second. At 60,000 OPTIONS per second the schedulers were 62% to
+77% busy and no Caracola process had a queue, so that limit is in the
+reception of datagrams on one socket, not in processing them. On the
+VM, the kernel counted millions of datagrams dropped for a full socket
+buffer (`RcvbufErrors` in `/proc/net/snmp`), with `net.core.rmem_max` at
+its default (212,992 bytes) and at 8 MB.
+
 ## Limits and sizing
 
 * **Live calls.** Each Call-ID is a process, that lives until its last
@@ -227,7 +279,10 @@ process memory each.
   order. A worker hands each message to its call process without waiting
   for it, so a call busy in a slow callback does not delay the others. A
   message its call process does not take within 5 seconds is answered
-  with a 503.
+  with a 503. A listener reads one socket: the capacity tests above
+  reached about 50,000 received datagrams a second on an M2 Max. On
+  Linux, the socket asks for a 1 MB receive buffer, which the kernel caps
+  to `net.core.rmem_max` (212,992 bytes by default).
 * **Shutdown.** Calls are spread among several supervisors (eight per
   scheduler), because the shutdown time of one `DynamicSupervisor` grows
   with the square of its children.
