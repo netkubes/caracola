@@ -191,31 +191,23 @@ INVITE tests set `-l` to four times the rate (20,000 open calls at
 
 Measured on 2026-12-01 on an Apple M2 Max (12 cores, 32 GB), Elixir
 1.20.0 and OTP 29, with SIPp on the same machine. The command above was
-run with seed 1. It does not meet the checks: the cumulative rate stays
-under 90% of the requested rate, and the proxy and OPTIONS runs also
-report failed calls.
+run with seed 1, and every test met its checks.
 
 | Test | Requested (calls/s) | Achieved (calls/s) | OK | Failed |
 | --- | --- | --- | --- | --- |
-| UAS (INVITE, ACK, BYE) | 5,000 | 2,208.480 | 100,000 | 0 |
-| Stateful proxy (UAC) | 5,000 | 719.951 | 7,912 | 29,687 |
-| Stateless proxy (UAC) | 5,000 | 651.006 | 12,204 | 19,881 |
-| OPTIONS | 20,000 | 7,614.551 | 271,411 | 128,589 |
+| UAS (INVITE, ACK, BYE) | 5,000 | 4,978.840 | 100,000 | 0 |
+| Stateful proxy (UAC) | 5,000 | 4,978.592 | 100,000 | 0 |
+| Stateless proxy (UAC) | 5,000 | 4,977.601 | 100,000 | 0 |
+| OPTIONS | 20,000 | 19,566.600 | 400,000 | 0 |
 
-The UAS finished all 100,000 calls. The cumulative response time was
-3.938 s. SIPp retransmitted the INVITE 242,786 times, the ACK 240,267
-times and the BYE 240,706 times.
+SIPp retransmitted no request in any of them. The cumulative response
+time was 3 ms through the stateful proxy and 1 ms or less in the other
+tests. The UAS of the proxy tests is not paced, and its cumulative rate
+(about 4,060 calls/s) includes the time it waited for the UAC.
 
-Both proxy UACs reached the open-call cap of 20,000 and SIPp stopped
-them after 80 s. The stateful UAC sent 57,599 INVITEs (186,374
-retransmissions, 11,276 timeouts). The stateless UAC sent 52,085 INVITEs
-(159,237 retransmissions, 6,076 timeouts).
-
-OPTIONS sent all 400,000 requests in 52.53 s and then stopped because
-the call limit was reached. SIPp retransmitted OPTIONS 2,254,930 times
-and timed out 128,589 of them. When SIPp returned, 129,775 calls were
-still alive, at 17,028 bytes of process memory each. Responses that
-arrived after SIPp had dropped the call were aborted.
+OPTIONS sent its 400,000 requests in about 20 seconds, less than timer
+J, so all of them were still alive when SIPp returned, at 6,983 bytes of
+process memory each.
 
 ## Limits and sizing
 
@@ -223,16 +215,19 @@ arrived after SIPp had dropped the call were aborted.
   transaction ends. Over UDP, a non-INVITE server transaction waits for
   timer J (32 seconds) after its final response, to absorb
   retransmissions. A sustained 20,000 OPTIONS per second would keep about
-  640,000 calls alive. The run above did not sustain that rate: 129,775
-  calls were still alive when SIPp returned. The `max_calls` option
+  640,000 calls alive. The run above lasted about 20 seconds, so it kept
+  its 400,000 calls alive. The `max_calls` option
   (100,000 by default, up to 1,000,000) limits them; requests over the
   limit are answered with a 503.
-* **Memory.** At the end of that OPTIONS run, process memory was 17,028
+* **Memory.** At the end of that OPTIONS run, process memory was 6,983
   bytes per live call. That count includes calls still inside timer J.
 * **UDP.** Each UDP listener hands its datagrams to one worker per
   scheduler, chosen by the Call-ID: messages of different calls are
   parsed and processed in parallel, and the ones of the same call in
-  order.
+  order. A worker hands each message to its call process without waiting
+  for it, so a call busy in a slow callback does not delay the others. A
+  message its call process does not take within 5 seconds is answered
+  with a 503.
 * **Shutdown.** Calls are spread among several supervisors (eight per
   scheduler), because the shutdown time of one `DynamicSupervisor` grows
   with the square of its children.

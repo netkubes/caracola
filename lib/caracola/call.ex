@@ -18,7 +18,7 @@ defmodule Caracola.Call do
 
   require Logger
 
-  alias Caracola.Call.{Auth, Counter, Dialog, Event, Timers, Trans, UAC, UAS}
+  alias Caracola.Call.{Auth, Counter, Dialog, Event, Incoming, Timers, Trans, UAC, UAS}
   alias Caracola.{Message, Util}
   alias Caracola.Transport.Port
 
@@ -52,7 +52,6 @@ defmodule Caracola.Call do
   ]
 
   @retries 5
-  @incoming :caracola_incoming
 
   ## ===================================================================
   ## API
@@ -71,6 +70,9 @@ defmodule Caracola.Call do
   # it scans a mailbox filling up with the exits of the previous ones).
   def children(service) do
     partitions = System.schedulers_online()
+    # The max_calls counter exists before the first call, which would
+    # otherwise create it while the service is under load
+    Counter.init_service(service)
 
     [
       {Registry, keys: :unique, name: registry(service), partitions: partitions},
@@ -190,20 +192,6 @@ defmodule Caracola.Call do
     end
   end
 
-  defp ensure_table(name) do
-    case :ets.whereis(name) do
-      :undefined ->
-        try do
-          :ets.new(name, [:named_table, :public, :set])
-        catch
-          :error, :badarg -> name
-        end
-
-      _tid ->
-        name
-    end
-  end
-
   @doc false
   def config(service) do
     case Malla.Service.get_config(service) do
@@ -218,44 +206,32 @@ defmodule Caracola.Call do
     msg = %{msg | service: service, port: port, id: Util.uid()}
 
     case service.caracola_received_message(msg) do
-      :ok -> incoming(msg)
+      :ok -> dispatch(msg)
       :drop -> :ok
       {:reply, sipreply} -> reply_stateless(msg, sipreply)
     end
   end
 
-  defp incoming(%Message{service: service} = msg) do
-    ensure_table(@incoming)
-    :ets.insert(@incoming, {msg.id})
-
-    case work(service, msg.call_id, {:incoming, msg}, 5_000) do
-      :ok ->
+  @doc false
+  # Hands a received message over to its call process, starting it if
+  # needed, without waiting for it (see Caracola.Call.Incoming). `retries`
+  # counts the times it has been handed over again because the call
+  # process stopped before taking it.
+  def dispatch(%Message{service: service} = msg, retries \\ 0) do
+    case find_or_start(service, msg.call_id) do
+      {:ok, pid} ->
+        Incoming.put(msg, pid, retries)
+        send(pid, {:incoming, msg.id})
         :ok
 
-      # The call did not enter handle_call in time. Exactly one side sends
-      # the 503: the side that still finds the token. If the call took it,
-      # it will answer for real and this 503 must not go out.
-      {:error, {:exit, :timeout}} ->
-        case :ets.take(@incoming, msg.id) do
-          [_] ->
-            Logger.warning("could not process SIP message: {:exit, :timeout}",
-              call_id: msg.call_id
-            )
-
-            reply_stateless(msg, 503)
-
-          [] ->
-            :ok
-        end
-
       {:error, error} ->
-        :ets.delete(@incoming, msg.id)
-
         Logger.warning("could not process SIP message: #{inspect(error)}", call_id: msg.call_id)
-
-        reply_stateless(msg, 503)
+        reply_unavailable(msg)
     end
   end
+
+  @doc false
+  def reply_unavailable(msg), do: reply_stateless(msg, 503)
 
   defp reply_stateless(%Message{class: {:req, method}} = msg, sipreply) when method != :ack,
     do: UAS.reply_stateless(msg, sipreply)
@@ -270,11 +246,22 @@ defmodule Caracola.Call do
   def start_link({service, call_id}), do: GenServer.start_link(__MODULE__, {service, call_id})
 
   @impl true
-  def terminate(_reason, %__MODULE__{}), do: Counter.drop(self())
+  def terminate(_reason, %__MODULE__{service: service, call_id: call_id}) do
+    Counter.drop(self())
+    # Messages that arrived after the decision to stop go to a new process.
+    # One sent after this point is handed over again by Caracola.Call.Incoming.
+    Registry.unregister(registry(service), call_id)
+    redispatch()
+  end
 
-  defp take_incoming(id) do
-    ensure_table(@incoming)
-    :ets.take(@incoming, id) != []
+  defp redispatch do
+    receive do
+      {:incoming, id} ->
+        with {:ok, msg} <- Incoming.take(id), do: dispatch(msg)
+        redispatch()
+    after
+      0 -> :ok
+    end
   end
 
   @impl true
@@ -301,26 +288,18 @@ defmodule Caracola.Call do
   end
 
   @impl true
-  def handle_call({:work, {:incoming, msg}}, _from, call) do
-    # The sender (a transport process) does not wait for the processing.
-    # A missing token means it already gave up and answered 503.
-    if take_incoming(msg.id) do
-      {:reply, :ok, call, {:continue, {:incoming, msg}}}
-    else
-      {:reply, :ok, call}
-    end
-  end
-
   def handle_call({:work, work}, from, call), do: next(do_work(work, from, call))
 
   @impl true
-  def handle_continue({:incoming, %Message{class: {:req, _}} = req}, call),
-    do: next(UAS.request(req, call))
+  # A missing message was answered with 503 by Caracola.Call.Incoming
+  def handle_info({:incoming, id}, call) do
+    case Incoming.take(id) do
+      {:ok, %Message{class: {:req, _}} = req} -> next(UAS.request(req, call))
+      {:ok, %Message{class: {:resp, _, _}} = resp} -> next(UAC.response(resp, call))
+      :error -> next(call)
+    end
+  end
 
-  def handle_continue({:incoming, %Message{class: {:resp, _, _}} = resp}, call),
-    do: next(UAC.response(resp, call))
-
-  @impl true
   def handle_info({:timeout, ref, {:dialog, tag, id}}, call),
     do: next(Dialog.fired(tag, id, ref, call))
 

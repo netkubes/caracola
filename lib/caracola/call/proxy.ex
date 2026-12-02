@@ -129,8 +129,14 @@ defmodule Caracola.Call.Proxy do
 
   defp response_port(via) do
     case Via.get_param(via, "rport") do
-      {:ok, rport} when is_binary(rport) -> String.to_integer(rport)
-      _ -> via.port || DNS.default_port(via.transport)
+      {:ok, rport} when is_binary(rport) ->
+        case Integer.parse(rport) do
+          {port, ""} when port in 1..65_535 -> port
+          _ -> via.port || DNS.default_port(via.transport)
+        end
+
+      _ ->
+        via.port || DNS.default_port(via.transport)
     end
   end
 

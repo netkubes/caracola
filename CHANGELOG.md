@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+* **Performance.** The tables shared by every received message are
+  created with `write_concurrency`, and the `max_calls` counter is an
+  atomic: under load, their locks took most of the time of the UDP
+  workers. The SIPp load tests of guide 14 now meet their rates (5,000
+  calls/s for the UAS and both proxies, 20,000 OPTIONS/s) without
+  retransmissions.
+* A transport hands a received message to its call process without
+  waiting for it: a slow callback no longer blocks the UDP worker and the
+  other calls it serves. A message not taken within 5 seconds is still
+  answered with one 503, and one whose call process stopped first goes to
+  a new process.
+* **Registrar.** The table of the per-AOR locks belongs to the
+  application. It was created by the call process of the first REGISTER,
+  and disappeared, with the locks of the other calls, when that process
+  stopped.
+* A stateless proxy no longer crashes the call on a response whose Via
+  has an invalid `rport`; it uses the port of the Via.
+* The monitors that release `max_calls` slots are spread among one
+  process per scheduler.
+
 ## 0.1.2 (2026-12-01)
 
 * **Digest.** SHA-512/256 works on OTP 27. That runtime's `:crypto` has no

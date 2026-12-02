@@ -112,12 +112,21 @@ defmodule Caracola.Transport do
 
   @doc "Returns the listeners of a service, optionally only for a transport."
   @spec listeners(term(), Port.transport() | nil) :: [Port.t()]
-  def listeners(service, transport \\ nil) do
+  def listeners(service, transport \\ nil)
+
+  # The key of a listener is {service, transport}: a direct lookup, on the
+  # path of every request sent
+  def listeners(service, transport) when transport != nil do
+    for({_pid, port} <- Registry.lookup(@listeners, {service, transport}), do: port)
+    |> Enum.sort_by(& &1.local_port)
+  end
+
+  def listeners(service, nil) do
     @listeners
     |> Registry.select([
       {{{:"$1", :"$2"}, :_, :"$3"}, [{:==, :"$1", {:const, service}}], [{{:"$2", :"$3"}}]}
     ])
-    |> Enum.flat_map(fn {t, port} -> if transport in [nil, t], do: [port], else: [] end)
+    |> Enum.map(fn {_t, port} -> port end)
     |> Enum.sort_by(&{&1.transport, &1.local_port})
   end
 

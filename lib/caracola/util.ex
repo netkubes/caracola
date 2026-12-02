@@ -100,41 +100,35 @@ defmodule Caracola.Util do
     Base.encode32(hash, case: :lower, padding: false)
   end
 
+  @doc false
+  # Creates the node identifier and the CSeq counter. Called once when the
+  # application starts: created on first use, concurrent processes would
+  # each store a different value, and every `:persistent_term.put/2` makes
+  # the VM scan all processes.
+  def init do
+    if :persistent_term.get({__MODULE__, :global_id}, nil) == nil,
+      do: :persistent_term.put({__MODULE__, :global_id}, uid())
+
+    if :persistent_term.get({__MODULE__, :cseq}, nil) == nil do
+      ref = :atomics.new(1, signed: false)
+      # Seconds since 2012, as NkSIP does, fit in 31 bits until 2080
+      :atomics.put(ref, 1, System.os_time(:second) - 1_325_376_000)
+      :persistent_term.put({__MODULE__, :cseq}, ref)
+    end
+
+    :ok
+  end
+
   @doc "Random identifier of this node, generated at startup."
   @spec global_id() :: String.t()
-  def global_id do
-    case :persistent_term.get({__MODULE__, :global_id}, nil) do
-      nil ->
-        id = uid()
-        :persistent_term.put({__MODULE__, :global_id}, id)
-        id
-
-      id ->
-        id
-    end
-  end
+  def global_id, do: :persistent_term.get({__MODULE__, :global_id})
 
   @doc """
   Returns a new CSeq number. The counter starts with a value based on the
   current time, so that it keeps increasing across restarts.
   """
   @spec next_cseq() :: pos_integer()
-  def next_cseq do
-    counter =
-      case :persistent_term.get({__MODULE__, :cseq}, nil) do
-        nil ->
-          ref = :atomics.new(1, signed: false)
-          # Seconds since 2012, as NkSIP does, fit in 31 bits until 2080
-          :atomics.put(ref, 1, System.os_time(:second) - 1_325_376_000)
-          :persistent_term.put({__MODULE__, :cseq}, ref)
-          ref
-
-        ref ->
-          ref
-      end
-
-    :atomics.add_get(counter, 1, 1)
-  end
+  def next_cseq, do: :atomics.add_get(:persistent_term.get({__MODULE__, :cseq}), 1, 1)
 
   @doc """
   Host to use in Via and Contact headers for a listener on `ip`: the

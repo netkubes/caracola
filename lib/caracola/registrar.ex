@@ -192,19 +192,10 @@ defmodule Caracola.Registrar do
 
   defp lock_aor(_key, left) when left <= 0, do: false
 
+  # The table belongs to the application (see Caracola.Application): one
+  # created here would belong to this call process, and would disappear,
+  # with the locks of every other call, when it stops.
   defp lock_aor(key, left) do
-    case :ets.whereis(:caracola_registrar_locks) do
-      :undefined ->
-        try do
-          :ets.new(:caracola_registrar_locks, [:named_table, :public, :set])
-        catch
-          :error, :badarg -> :ok
-        end
-
-      _tid ->
-        :ok
-    end
-
     case :ets.lookup(:caracola_registrar_locks, key) do
       [{^key, pid}] ->
         if Process.alive?(pid) do
