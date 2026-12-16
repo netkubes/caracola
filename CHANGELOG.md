@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* A non-INVITE client transaction over UDP keeps retransmitting its
+  request after a provisional response, every T2 until a final response
+  or Timer F (RFC 3261 §17.1.2.2). The first provisional response
+  stopped Timer E, so a request whose final response was lost (a BYE
+  answered with `100 Trying`, say) was never sent again (#3).
+
 ## 0.1.3 (2026-12-02)
 
 * **Performance.** The tables shared by every received message are

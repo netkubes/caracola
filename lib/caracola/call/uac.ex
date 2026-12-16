@@ -353,6 +353,13 @@ defmodule Caracola.Call.UAC do
     call
   end
 
+  # A provisional response keeps Timer E running: in Proceeding it fires
+  # every T2 until a final response or Timer F (RFC 3261 §17.1.2.2)
+  defp response_status(:trying, resp, %Trans{code: code} = uac, call) when code < 200 do
+    uac = %{uac | status: :proceeding, next_retrans: call.config[:timer_t2] || 4_000}
+    response_status(:proceeding, resp, uac, Call.update(call, uac))
+  end
+
   defp response_status(:trying, resp, uac, call) do
     uac = Timers.retrans(%{uac | status: :proceeding}, :cancel, call)
     response_status(:proceeding, resp, uac, Call.update(call, uac))
@@ -370,11 +377,9 @@ defmodule Caracola.Call.UAC do
     uac =
       if uac.transport == :udp,
         do:
-          Timers.timeout(
-            %{uac | status: :completed, response: nil, to_tags: [resp.to_tag]},
-            :timer_k,
-            call
-          ),
+          %{uac | status: :completed, response: nil, to_tags: [resp.to_tag]}
+          |> Timers.retrans(:cancel, call)
+          |> Timers.timeout(:timer_k, call),
         else: %{uac | status: :finished}
 
     reply({:resp, resp}, uac, Call.update(call, uac))

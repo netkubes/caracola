@@ -167,6 +167,47 @@ defmodule Caracola.CallTest do
     assert {:ok, {_, _, "OPTIONS " <> _}} = :gen_udp.recv(socket, 0, 100)
   end
 
+  # RFC 3261 §17.1.2.2: in Proceeding, Timer E keeps firing every T2
+  test "non-invite udp retransmissions after a provisional response" do
+    # Timer F fires at 64 * T1 = 1280 ms; T2 cannot be lower than 100 ms
+    start([], timer_t1: 20, timer_t2: 100)
+    {socket, port} = Raw.open!()
+    uri = "sip:127.0.0.1:#{port}"
+
+    # The peer answers 100 and then stays silent
+    task = Task.async(fn -> UAC.options(Client, uri, get_meta: [:reason_phrase]) end)
+    {ip, from, request} = Raw.recv!(socket)
+    Raw.send!(socket, ip, from, Raw.response(request, 100, "Trying"))
+    # About one every 100 ms; none at all before the fix
+    retrans = recv_all(socket, "OPTIONS ", 600)
+    assert length(retrans) >= 4
+    assert {:ok, 408, [reason_phrase: "Timer F Timeout"]} = Task.await(task)
+    # Drops the retransmissions sent after the 600 ms window
+    recv_all(socket, "", 50)
+
+    # A final response after the 100 stops the retransmissions
+    task = Task.async(fn -> UAC.options(Client, uri) end)
+    {ip, from, request} = Raw.recv!(socket)
+    Raw.send!(socket, ip, from, Raw.response(request, 100, "Trying"))
+    assert {_, _, "OPTIONS " <> _} = Raw.recv!(socket, 200)
+    Raw.send!(socket, ip, from, Raw.response(request, 200, "OK"))
+    assert {:ok, 200, []} = Task.await(task)
+    assert recv_all(socket, "OPTIONS ", 150) == []
+  end
+
+  # Datagrams starting with `prefix` received within `time` ms
+  defp recv_all(socket, prefix, time) do
+    deadline = System.monotonic_time(:millisecond) + time
+
+    Stream.repeatedly(fn ->
+      left = deadline - System.monotonic_time(:millisecond)
+      if left > 0, do: :gen_udp.recv(socket, 0, left), else: {:error, :timeout}
+    end)
+    |> Enum.take_while(&match?({:ok, _}, &1))
+    |> Enum.map(fn {:ok, {_, _, packet}} -> packet end)
+    |> Enum.filter(&String.starts_with?(&1, prefix))
+  end
+
   test "uas timeouts" do
     port = start(timer_t1: 10, timer_c: 1)
     uri = "<sip:127.0.0.1:#{port};transport=tcp>"
