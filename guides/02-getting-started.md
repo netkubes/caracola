@@ -84,6 +84,26 @@ for it, before sending the first requests:
 Malla's documentation); a change in the `:sip` configuration restarts the
 SIP part of the service.
 
+### One instance per module
+
+The module is the identity of the service: Malla registers the service
+process, its table and its configuration under the module name, and the
+functions of Caracola take the module (`Caracola.UAC.options(MyUA, ...)`).
+So a node runs one instance of each service module, and a second
+`MyUA.start_link/1` returns `{:error, {:already_started, pid}}`, whatever
+its configuration.
+
+* To serve several domains, accounts or tenants with the same callbacks,
+  use one service, with a listener for each address if needed, and tell
+  them apart in the callbacks by the request (its Request-URI, From or To).
+* To run several independent user agents, such as tests running
+  concurrently, define one module for each. They can also be created at
+  runtime, with `Module.create/3` and a body that calls
+  `use Malla.Service, plugins: [Caracola]`; each one is a new module that
+  stays loaded, so this is not meant for an unbounded number of them.
+* To start a service again, wait until the previous process is gone
+  (with a monitor) before calling `start_link` again.
+
 ## Sending requests
 
 Requests are sent with the functions of `Caracola.UAC`, giving the service,

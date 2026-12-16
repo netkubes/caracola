@@ -11,6 +11,9 @@
   by the exit of its process, which under load could come after the
   monitors of the listener got `DOWN`, so binding the port again right
   away failed with `:eaddrinuse` (#1).
+* **Docs.** The getting-started guide says that a node runs one instance
+  of each service module, and how to serve several tenants or run
+  several user agents (#2).
 
 ## 0.1.3 (2026-12-02)
 
