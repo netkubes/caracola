@@ -93,6 +93,35 @@ defmodule Caracola.TransportTest do
       eventually(fn -> Transport.listeners(svc) == [] end)
     end
 
+    # The socket is closed by the listener, not left to its exit: the race
+    # shows only under load, so this cannot fail every time without it
+    test "the port is free once the listener has stopped" do
+      for _ <- 1..50 do
+        {pid, port} = listen(service(), :udp)
+        :ok = Transport.stop_listener(pid)
+        assert {:ok, socket} = :gen_udp.open(port, ip: @localhost)
+        :gen_udp.close(socket)
+      end
+    end
+
+    test "a worker that stops restarts the listener" do
+      svc = service()
+      {_pid, port} = listen(svc, :udp)
+      [%Port{pid: udp}] = Transport.listeners(svc, :udp)
+      ref = Process.monitor(udp)
+
+      worker = elem(:sys.get_state(udp).workers, 0)
+      Process.exit(worker, :kill)
+      assert_receive {:DOWN, ^ref, _, _, :killed}
+
+      # Restarted on the same port
+      eventually(fn ->
+        match?([%Port{pid: new}] when new != udp, Transport.listeners(svc, :udp))
+      end)
+
+      assert [%Port{local_port: ^port}] = Transport.listeners(svc, :udp)
+    end
+
     test "send between services, size limits and missing listeners" do
       {svc_a, svc_b} = {service(), service()}
       {_, port_a} = listen(svc_a, :udp)

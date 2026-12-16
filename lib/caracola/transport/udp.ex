@@ -19,6 +19,9 @@ defmodule Caracola.Transport.UDP do
 
   @impl true
   def init({service, opts}) do
+    # So that terminate/2 closes the socket: left to the exit of this
+    # process, the port could still be bound after its monitors got DOWN
+    Process.flag(:trap_exit, true)
     ip = Keyword.fetch!(opts, :ip)
     family = if tuple_size(ip) == 8, do: :inet6, else: :inet
     sock_opts = [:binary, family, ip: ip, active: @active_n, recbuf: 1_048_576, sndbuf: 1_048_576]
@@ -66,9 +69,19 @@ defmodule Caracola.Transport.UDP do
     {:noreply, state}
   end
 
+  # A worker that stops takes the listener with it, as when they were
+  # linked without trapping exits
+  def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
+
   def handle_info({:udp_passive, socket}, state) do
     :ok = :inet.setopts(socket, active: @active_n)
     {:noreply, state}
+  end
+
+  @impl true
+  def terminate(_reason, %{port: %Port{socket: socket}}) do
+    :gen_udp.close(socket)
+    :ok
   end
 
   # The worker of a datagram, by its Call-ID (if it is not found, by the

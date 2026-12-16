@@ -7,6 +7,10 @@
   or Timer F (RFC 3261 §17.1.2.2). The first provisional response
   stopped Timer E, so a request whose final response was lost (a BYE
   answered with `100 Trying`, say) was never sent again (#3).
+* A UDP listener closes its socket when it stops. The socket was closed
+  by the exit of its process, which under load could come after the
+  monitors of the listener got `DOWN`, so binding the port again right
+  away failed with `:eaddrinuse` (#1).
 
 ## 0.1.3 (2026-12-02)
 
